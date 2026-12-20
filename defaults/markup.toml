@@ -1,0 +1,11 @@
+[[rows]]
+name = "Базовая"
+markup_percent = "30"
+
+[[rows]]
+name = "Оптовая"
+markup_percent = "20"
+
+[[rows]]
+name = "Срочная"
+markup_percent = "50"

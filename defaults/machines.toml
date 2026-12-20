@@ -1,0 +1,7 @@
+[[rows]]
+name = "Фрезерный ЧПУ"
+hourly_rate_rub = "900"
+
+[[rows]]
+name = "ЧПУ · 3D"
+hourly_rate_rub = "1100"

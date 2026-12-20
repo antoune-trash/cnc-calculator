@@ -1,0 +1,225 @@
+use crate::model::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const DEFAULTS: [&str; 8] = [
+    include_str!("../defaults/materials.toml"),
+    include_str!("../defaults/cutters.toml"),
+    include_str!("../defaults/machines.toml"),
+    include_str!("../defaults/markup.toml"),
+    include_str!("../defaults/tax.toml"),
+    include_str!("../defaults/tiers.toml"),
+    include_str!("../defaults/cut_tiers.toml"),
+    include_str!("../defaults/plywood.toml"),
+];
+
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+    rows: Rows,
+}
+
+const CATALOG_VALUE_KEYS: [&str; 8] = [
+    "tool_life_hours",
+    "price_rub",
+    "hourly_rate_rub",
+    "markup_percent",
+    "tax_percent",
+    "markup_multiplier",
+    "markup_multiplier",
+    "base_per_meter",
+];
+
+fn catalog_text(rows: Rows, group: usize) -> Result<String, String> {
+    let mut value = toml::Value::try_from(Catalog { rows }).map_err(|e| e.to_string())?;
+    rename_catalog_fields(&mut value, group, true)?;
+    toml::to_string_pretty(&value).map_err(|e| e.to_string())
+}
+
+fn parse_catalog(text: &str, group: usize) -> Result<Catalog, String> {
+    let mut value: toml::Value =
+        toml::from_str(text).map_err(|e: toml::de::Error| e.to_string())?;
+    rename_catalog_fields(&mut value, group, false)?;
+    value.try_into().map_err(|e: toml::de::Error| e.to_string())
+}
+
+fn rename_catalog_fields(
+    value: &mut toml::Value,
+    group: usize,
+    writing: bool,
+) -> Result<(), String> {
+    let rows = value
+        .get_mut("rows")
+        .and_then(toml::Value::as_array_mut)
+        .ok_or("Нет строк справочника")?;
+    for row in rows {
+        let row = row
+            .as_table_mut()
+            .ok_or("Некорректная строка справочника")?;
+        let name_key = match group {
+            5 => "min_minutes",
+            6 => "min_pass_meters",
+            7 => "max_mm",
+            _ => "name",
+        };
+        for (internal, external) in [
+            ("name", name_key),
+            ("markup_multiplier", CATALOG_VALUE_KEYS[group]),
+        ] {
+            if internal != external {
+                let (from, to) = if writing {
+                    (internal, external)
+                } else {
+                    (external, internal)
+                };
+                let field = row.remove(from).ok_or_else(|| format!("Нет поля {from}"))?;
+                row.insert(to.into(), field);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Saved {
+    pub date: String,
+    pub order: Order,
+    pub total: String,
+    #[serde(skip)]
+    pub path: PathBuf,
+}
+
+pub fn directory() -> PathBuf {
+    std::env::var_os("CNC_CALC_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join("CncCalc")
+        })
+}
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let run = || -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    };
+    run().map_err(|e| format!("{} · {e}", path.display()))
+}
+fn catalog_path(root: &Path, i: usize) -> PathBuf {
+    root.join(format!("{}.toml", GROUPS[i].0))
+}
+pub fn save_catalog(root: &Path, i: usize, rows: Rows) -> Result<(), String> {
+    validate(i, &rows)?;
+    write(&catalog_path(root, i), &catalog_text(rows, i)?)
+}
+pub fn load(root: &Path) -> (Vec<Rows>, Vec<Saved>, Vec<String>) {
+    let mut errors = vec![];
+    let mut tables = vec![];
+    for (i, default) in DEFAULTS.iter().enumerate() {
+        let path = catalog_path(root, i);
+        let load_one = || -> Result<Rows, String> {
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                write(&path, default)?;
+            }
+            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let c = parse_catalog(&text, i)?;
+            validate(i, &c.rows)?;
+            Ok(c.rows)
+        };
+        tables.push(load_one().unwrap_or_else(|e| {
+            errors.push(format!("{} · {e}", GROUPS[i].1));
+            parse_catalog(default, i).unwrap().rows
+        }));
+    }
+    let history = load_history(root, &mut errors);
+    (tables, history, errors)
+}
+
+fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
+    let mut history = vec![];
+    let dir = root.join("orders-v2");
+    match fs::read_dir(dir) {
+        Ok(files) => {
+            for file in files {
+                let file = match file {
+                    Ok(f) => f,
+                    Err(e) => {
+                        errors.push(e.to_string());
+                        continue;
+                    }
+                };
+                let path = file.path();
+                if path.extension().is_none_or(|x| x != "toml") {
+                    continue;
+                }
+                let read = || -> Result<Saved, String> {
+                    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    let mut saved: Saved = toml::from_str(&text).map_err(|e| e.to_string())?;
+                    saved.path = path.clone();
+                    let blank = Order::blank(Default::default(), vec![]);
+                    if !blank
+                        .fields
+                        .keys()
+                        .all(|k| saved.order.fields.contains_key(k))
+                    {
+                        return Err("Нет полей заказа".into());
+                    }
+                    saved.order.calculate()?;
+                    Ok(saved)
+                };
+                match read() {
+                    Ok(s) => history.push(s),
+                    Err(e) => errors.push(format!("{} · {e}", path.display())),
+                }
+            }
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => errors.push(e.to_string()),
+        _ => {}
+    }
+    history.sort_by(|a, b| b.date.cmp(&a.date));
+    history
+}
+pub fn save_order(root: &Path, order: Order) -> Result<Saved, String> {
+    let title = order
+        .fields
+        .get("title")
+        .map(String::as_str)
+        .unwrap_or("")
+        .trim();
+    let existing = if title.is_empty() {
+        None
+    } else {
+        load_history(root, &mut Vec::new()).into_iter().find(|s| {
+            s.order
+                .fields
+                .get("title")
+                .is_some_and(|t| t.trim().to_lowercase() == title.to_lowercase())
+        })
+    };
+    let total = order.calculate()?.current().total.to_string();
+    let now = chrono::Local::now();
+    let path = existing.map(|s| s.path).unwrap_or_else(|| {
+        root.join("orders-v2").join(format!(
+            "{}-{}.toml",
+            now.format("%Y%m%d-%H%M%S-%f"),
+            std::process::id()
+        ))
+    });
+    let saved = Saved {
+        date: now.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+        order,
+        total,
+        path: path.clone(),
+    };
+    write(
+        &path,
+        &toml::to_string_pretty(&saved).map_err(|e| e.to_string())?,
+    )?;
+    Ok(saved)
+}

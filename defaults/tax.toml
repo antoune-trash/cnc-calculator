@@ -1,0 +1,15 @@
+[[rows]]
+name = "Без налога"
+tax_percent = "0"
+
+[[rows]]
+name = "Самозанятый · физлица"
+tax_percent = "4"
+
+[[rows]]
+name = "Самозанятый · ИП и юрлица"
+tax_percent = "6"
+
+[[rows]]
+name = "ИП · УСН «Доходы»"
+tax_percent = "6"

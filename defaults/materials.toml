@@ -1,0 +1,40 @@
+[[rows]]
+name = "Мягкое дерево"
+tool_life_hours = "30"
+cut_rate = "15"
+depth = "3"
+
+[[rows]]
+name = "Пластик"
+tool_life_hours = "25"
+cut_rate = "20"
+depth = "2"
+
+[[rows]]
+name = "Твёрдое дерево"
+tool_life_hours = "18"
+cut_rate = "20"
+depth = "2"
+
+[[rows]]
+name = "Фанера"
+tool_life_hours = "12"
+depth = "3"
+
+[[rows]]
+name = "МДФ"
+tool_life_hours = "12"
+cut_rate = "20"
+depth = "3"
+
+[[rows]]
+name = "Алюминий"
+tool_life_hours = "8"
+cut_rate = "35"
+depth = "1"
+
+[[rows]]
+name = "Текстолит / карбон"
+tool_life_hours = "3"
+cut_rate = "40"
+depth = "1"

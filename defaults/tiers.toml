@@ -1,0 +1,19 @@
+[[rows]]
+min_minutes = "0"
+markup_multiplier = "1"
+
+[[rows]]
+min_minutes = "30"
+markup_multiplier = "0.95"
+
+[[rows]]
+min_minutes = "60"
+markup_multiplier = "0.9"
+
+[[rows]]
+min_minutes = "120"
+markup_multiplier = "0.85"
+
+[[rows]]
+min_minutes = "240"
+markup_multiplier = "0.8"
