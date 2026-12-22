@@ -8,8 +8,7 @@ pub struct Preset {
     pub name: String,
     #[serde(rename = "markup_multiplier")]
     pub value: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub cut_rate: String,
+
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub depth: String,
 }
@@ -22,7 +21,7 @@ pub const GROUPS: [(&str, &str, &str); 8] = [
     ("tax", "Налоги", "С выручки, %"),
     ("tiers", "По времени", "К наценке, ×"),
     ("cut_tiers", "По метражу", "К наценке, ×"),
-    ("plywood", "Раскрой фанеры", "База, ₽/м контура"),
+    ("depth_prices", "Ставки по глубине", "База, ₽/м контура"),
 ];
 
 pub fn number(raw: &str, label: &str) -> Result<D, String> {
@@ -48,23 +47,17 @@ pub(crate) fn count(s: &str) -> Result<u32, String> {
         .ok_or_else(|| "Тираж — целое число от 1 до 1 000 000".into())
 }
 pub fn validate(group: usize, rows: &Rows) -> Result<(), String> {
-    if group == 7 && rows.is_empty() {
-        return Err("Добавьте тариф фанеры".into());
-    }
     let mut names = BTreeSet::new();
     for row in rows {
         let v = number(&row.value, GROUPS[group].2)?;
-        if group == 0 {
-            for (raw, label) in [
-                (&row.cut_rate, "Цена реза"),
-                (&row.depth, "Глубина прохода"),
-            ] {
-                if !raw.is_empty() && number(raw, label)?.is_zero() {
-                    return Err(format!("{label} должна быть больше нуля"));
-                }
+        let name = if group == 7 {
+            let material = row.name.trim().to_lowercase();
+            let limit = number(&row.depth, "Глубина до, мм")?;
+            if material.is_empty() || limit.is_zero() || v.is_zero() {
+                return Err("Укажите материал, положительную глубину и цену реза".into());
             }
-        }
-        let name = if group >= 5 {
+            format!("{material}:{}", limit.normalize())
+        } else if group >= 5 {
             number(&row.name, "Порог")?.normalize().to_string()
         } else {
             row.name.trim().to_lowercase()
@@ -72,8 +65,7 @@ pub fn validate(group: usize, rows: &Rows) -> Result<(), String> {
         if name.is_empty() || !names.insert(name) {
             return Err("Укажите уникальные названия или пороги".into());
         }
-        if (group == 7 && (v.is_zero() || number(&row.name, "Толщина")?.is_zero()))
-            || (group == 0 && v.is_zero())
+        if (group == 0 && v.is_zero())
             || (group == 4 && v >= D::from(100))
             || (matches!(group, 5 | 6) && v > D::from(100))
             || (group == 3 && v > D::from(10000))
@@ -95,15 +87,25 @@ pub struct Order {
     pub fields: Fields,
     pub tools: Vec<Fields>,
     pub tiers: [Rows; 2],
-    pub plywood: Rows,
+    pub cut_prices: Rows,
     pub customer_material: bool,
     pub whole_sheet: bool,
 
+    #[serde(default)]
+    pub partial_cut: bool,
     pub by_length: bool,
 }
 
 impl Order {
-    pub fn blank(tiers: [Rows; 2], plywood: Rows) -> Self {
+    pub fn tool_changes(&self) -> usize {
+        if self.by_length {
+            0
+        } else {
+            self.tools.len().saturating_sub(1)
+        }
+    }
+
+    pub fn blank(tiers: [Rows; 2], cut_prices: Rows) -> Self {
         let fields = [
             ("title", ""),
             ("qty", "1"),
@@ -114,18 +116,19 @@ impl Order {
             ("x", ""),
             ("y", ""),
             ("material", "Фанера"),
-            ("speed", "2"),
-            ("tool_price", "900"),
+            ("meter_price", ""),
             ("life", "12"),
             ("length", ""),
-            ("cut_rate", ""),
-            ("depth", ""),
+            ("cut_depth", ""),
             ("rate", "900"),
-            ("prep", "0"),
-            ("finish", "0"),
+            ("prep_minutes", "0"),
+            ("prep_rate", "500"),
+            ("tool_change", "20"),
+            ("finish_minutes", "0"),
+            ("finish_rate", "500"),
             ("markup", "30"),
             ("tax", "0"),
-            ("min", "1000"),
+            ("min", "500"),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
@@ -134,9 +137,10 @@ impl Order {
             fields,
             tools: vec![],
             tiers,
-            plywood,
+            cut_prices,
             customer_material: false,
             whole_sheet: false,
+            partial_cut: false,
             by_length: false,
         }
     }
@@ -148,8 +152,4 @@ impl Order {
             .cloned()
             .unwrap_or_else(|| "Без названия".into())
     }
-}
-
-pub fn is_plywood(name: &str) -> bool {
-    name.trim().to_lowercase() == "фанера"
 }

@@ -38,8 +38,15 @@ pub(super) fn money(n: D) -> String {
     format!("{out} ₽")
 }
 
-pub(super) fn dimensions(e: &Editor, x: &str, y: &str, title: &'static str) -> Div {
-    dimensions_enabled(e, x, y, title, true)
+pub(super) fn dimensions(
+    e: &Editor,
+    x: &str,
+    y: &str,
+    title: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    dimensions_enabled(e, x, y, title, true, window, cx)
 }
 
 pub(super) fn dimensions_enabled(
@@ -48,7 +55,13 @@ pub(super) fn dimensions_enabled(
     y: &str,
     title: &'static str,
     enabled: bool,
+    window: &Window,
+    cx: &App,
 ) -> Div {
+    let focused = enabled
+        && [x, y]
+            .iter()
+            .any(|key| e[*key].read(cx).focus_handle(cx).is_focused(window));
     let side = |key: &str| {
         div()
             .flex_1()
@@ -60,7 +73,7 @@ pub(super) fn dimensions_enabled(
             .gap_0()
             .bg(rgb(0x2a2d34))
             .border_1()
-            .border_color(rgb(0x40434b))
+            .border_color(rgb(if focused { BLUE } else { 0x40434b }))
             .rounded_sm()
             .child(side(x))
             .child("×")
@@ -110,6 +123,9 @@ fn field_editors(
                     .default_value(value)
             });
             cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                    cx.notify();
+                }
                 if matches!(ev, InputEvent::Change) {
                     this.notice_id = this.notice_id.wrapping_add(1);
                     this.notice.clear();
@@ -135,7 +151,6 @@ pub(super) fn catalog_editor(
         Fields::from([
             ("name".into(), r.name.clone()),
             ("value".into(), r.value.clone()),
-            ("cut_rate".into(), r.cut_rate.clone()),
             ("depth".into(), r.depth.clone()),
         ]),
         Some(group),
@@ -163,7 +178,7 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
     };
     // Выбор материала и ресурса связан с одной записью справочника.
     let extra = match field {
-        Material(e) | ToolLife(e) => Some((e["cut_rate"].clone(), e["depth"].clone())),
+        Material(e) | ToolLife(e) => Some(e["meter_price"].clone()),
         _ => None,
     };
     let show_value = !matches!(field, Material(_));
@@ -201,9 +216,8 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
                     })
                     .on_click(move |_, w, cx| {
                         set(&target, r.value.clone(), w, cx);
-                        if let Some((rate, depth)) = &extra {
-                            set(rate, r.cut_rate.clone(), w, cx);
-                            set(depth, r.depth.clone(), w, cx);
+                        if let Some(manual) = &extra {
+                            set(manual, String::new(), w, cx);
                         }
                         if let Some(t) = &title {
                             set(t, r.name.clone(), w, cx)
@@ -218,7 +232,7 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
 
 pub(super) fn metric(k: &str, v: String) -> Div {
     row()
-        .child(label(k.to_string()).flex_shrink_0())
+        .child(label(k.to_string()).min_w_0())
         .child(
             div()
                 .flex_1()

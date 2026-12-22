@@ -16,6 +16,7 @@ mod components;
 mod journal;
 mod layout;
 mod order;
+mod rates;
 mod settings;
 mod summary;
 mod tools;
@@ -39,13 +40,21 @@ pub(crate) struct Calc {
     page: Page,
     details: bool,
     open_sections: Vec<usize>,
+    wear_open: bool,
     fields: Editor,
     tools: Vec<Editor>,
     customer_material: bool,
     whole_sheet: bool,
+    partial_cut: bool,
     by_length: bool,
     tiers: [Rows; 2],
-    plywood: Rows,
+    cut_prices: Rows,
+    rate_table_names: Vec<String>,
+    rate_table_input: Entity<InputState>,
+    rate_dialog: Option<(String, bool)>,
+    create_rate_dialog: bool,
+    create_rate_error: String,
+    expanded_rates: std::collections::BTreeSet<String>,
     tables: Vec<Rows>,
     history: Vec<Saved>,
     history_search: Entity<InputState>,
@@ -81,6 +90,12 @@ impl Calc {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tables, history, errors) = storage::load(&storage::directory());
         let o = Order::blank([tables[5].clone(), tables[6].clone()], tables[7].clone());
+        let (rate_table_names, rate_names_error) =
+            match storage::load_rate_table_names(&storage::directory()) {
+                Ok(names) => (names, String::new()),
+                Err(e) => (vec![], format!("Не удалось загрузить таблицы ставок · {e}")),
+            };
+        let rate_table_input = cx.new(|cx| InputState::new(w, cx));
         let history_search =
             cx.new(|cx| InputState::new(w, cx).placeholder("Поиск по названию или материалу"));
         cx.subscribe(&history_search, |_, _, event: &InputEvent, cx| {
@@ -97,12 +112,20 @@ impl Calc {
             },
             details: false,
             open_sections: vec![0, 1],
+            wear_open: false,
             fields: editors(o.fields, w, cx),
             tiers: o.tiers,
-            plywood: o.plywood,
+            cut_prices: o.cut_prices,
+            rate_table_names,
+            rate_table_input,
+            rate_dialog: None,
+            create_rate_dialog: false,
+            create_rate_error: String::new(),
+            expanded_rates: Default::default(),
             tools: vec![],
             customer_material: false,
             whole_sheet: false,
+            partial_cut: false,
             by_length: false,
             group: 0,
             edit: tables
@@ -117,7 +140,11 @@ impl Calc {
             notice: String::new(),
             delete_order: None,
             notice_id: 0,
-            warning: errors.join(" · "),
+            warning: [errors.join(" · "), rate_names_error]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
         }
     }
 
@@ -126,9 +153,10 @@ impl Calc {
             fields: values(&self.fields, cx),
             tools: self.tools.iter().map(|e| values(e, cx)).collect(),
             tiers: self.tiers.clone(),
-            plywood: self.plywood.clone(),
+            cut_prices: self.cut_prices.clone(),
             customer_material: self.customer_material,
             whole_sheet: self.whole_sheet,
+            partial_cut: self.partial_cut,
             by_length: self.by_length,
         }
     }
@@ -136,11 +164,12 @@ impl Calc {
     fn open(&mut self, order: Order, w: &mut Window, cx: &mut Context<Self>) {
         self.customer_material = order.customer_material;
         self.whole_sheet = order.whole_sheet;
+        self.partial_cut = order.partial_cut;
         self.by_length = order.by_length;
         self.fields = editors(order.fields, w, cx);
         self.tools = order.tools.into_iter().map(|t| editors(t, w, cx)).collect();
         self.tiers = order.tiers;
-        self.plywood = order.plywood;
+        self.cut_prices = order.cut_prices;
         self.page = Page::Order;
         self.details = false;
         self.notice.clear();

@@ -33,6 +33,7 @@ fn main() {
             Theme::update(cx, |t| {
                 t.font_size = px(14.);
                 t.radius = px(4.);
+                t.focus_ring = false;
                 let c = &mut t.colors;
                 c.background = rgb(BG).into();
                 c.foreground = rgb(0xd8d8d3).into();

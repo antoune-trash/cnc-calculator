@@ -8,7 +8,7 @@ struct BatchCosts {
     fixed: D,
     material: D,
     whole_sheet: bool,
-    tariff_extra: D,
+
     variable: D,
     tax: D,
     markup: D,
@@ -29,7 +29,7 @@ impl BatchCosts {
             fixed,
             material,
             whole_sheet,
-            tariff_extra,
+
             variable,
             tax,
             markup,
@@ -46,11 +46,10 @@ impl BatchCosts {
         if cost > D::from(1_000_000_000_000_000i64) {
             return Err(OVERFLOW.into());
         }
-        // Тариф влияет на цену, но не увеличивает себестоимость и не скрывает прибыль.
         let price = |amount: D| {
             amount * D::from(100) / (D::from(100) - tax) * (D::ONE + markup * mult / D::from(100))
         };
-        let service = price(service_cost + tariff_extra * count / base);
+        let service = price(service_cost);
         let raw = price(material_cost) + service.max(minimum);
         let unit = (raw / count).ceil();
         let total = unit * count;
@@ -119,9 +118,9 @@ impl Order {
         Ok(value)
     }
 
-    fn tool_costs(&self) -> Result<(D, D, D), String> {
+    fn tool_costs(&self) -> Result<(D, D, Vec<ToolWear>), String> {
         let life = self.positive("life", "ресурс фрезы")?;
-        let mut wear = D::ZERO;
+        let mut wear = Vec::new();
         let mut minutes = D::ZERO;
         for (i, t) in self.tools.iter().enumerate() {
             let get = |k: &str| {
@@ -135,7 +134,13 @@ impl Order {
                 return Err(format!("Укажите название и время фрезы №{}", i + 1));
             }
             minutes += time;
-            wear += get("price")? * time / (life * D::from(60));
+            let price = get("price")?;
+            let resource = life * D::from(60);
+            wear.push(ToolWear {
+                minutes: time,
+                percent: time * D::from(100) / resource,
+                cost: price * time / resource,
+            });
         }
 
         if minutes.is_zero() {
@@ -145,38 +150,62 @@ impl Order {
         Ok((minutes, machine, wear))
     }
 
-    fn cut_cost(&self, thickness: D) -> Result<Cut, String> {
-        let length = self.positive("length", "длину реза на партию")?;
-        let depth = self.positive("depth", "глубину прохода")?;
-        let passes = (thickness / depth).ceil();
-        let path = length * passes;
-        let (cost, tariff, estimated_minutes) = if is_plywood(&self.fields["material"]) {
-            validate(7, &self.plywood)?;
-            let mut rates = BTreeMap::new();
-            for row in &self.plywood {
-                rates.insert(number(&row.name, "Толщина")?, number(&row.value, "Тариф")?);
+    fn meter_price(&self, depth: D) -> Result<D, String> {
+        if self
+            .fields
+            .get("meter_price")
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return self.positive("meter_price", "цену метра контура");
+        }
+        let material = self
+            .fields
+            .get("material")
+            .ok_or("Укажите материал")?
+            .trim()
+            .to_lowercase();
+        let mut rates = BTreeMap::new();
+        for row in &self.cut_prices {
+            if row.name.trim().to_lowercase() == material {
+                rates.insert(
+                    number(&row.depth, "Глубина до")?,
+                    number(&row.value, "Цена реза")?,
+                );
             }
-            let rate=*rates.range(thickness..).next().ok_or("Добавьте толщину в справочнике «Раскрой фанеры» или выберите расчёт по времени")?.1;
-            let minutes = path
-                .checked_div(self.positive("speed", "среднюю скорость")?)
-                .ok_or(OVERFLOW)?;
-            let hourly = self.read("rate", "Станок")?
-                + self.read("tool_price", "Цена фрезы")? / self.positive("life", "ресурс фрезы")?;
-            let cost = minutes.checked_mul(hourly).ok_or(OVERFLOW)? / D::from(60);
-            (cost, Some(rate), Some(minutes))
+        }
+        rates
+            .range(depth..)
+            .next()
+            .map(|(_, rate)| *rate)
+            .filter(|r| *r > D::ZERO)
+            .ok_or_else(|| "Укажите цену метра контура или добавьте ставку по глубине".into())
+    }
+
+    pub fn cut_parameters(&self) -> Result<(D, D), String> {
+        let thickness = self.positive("sz", "толщину листа")?;
+        let depth = if self.partial_cut {
+            self.positive("cut_depth", "глубину реза")?
         } else {
-            let rate = self.positive("cut_rate", "цену реза за метр одного прохода")?;
-            (path.checked_mul(rate).ok_or(OVERFLOW)?, None, None)
+            thickness
         };
+        if depth > thickness {
+            return Err("Глубина реза превышает толщину листа".into());
+        }
+        Ok((depth, self.meter_price(depth)?))
+    }
+
+    fn cut_cost(&self) -> Result<Cut, String> {
+        let length = self.positive("length", "длину реза на партию")?;
+        let (depth, rate) = self.cut_parameters()?;
+        let cost = length.checked_mul(rate).ok_or(OVERFLOW)?;
         if cost > D::from(1_000_000_000_000_000i64) {
             return Err(OVERFLOW.into());
         }
         Ok(Cut {
+            depth,
             length,
-            passes,
             cost,
-            tariff,
-            estimated_minutes,
+            rate,
         })
     }
 
@@ -189,7 +218,9 @@ impl Order {
         }
         let sx = self.positive("sx", "длину листа")?;
         let sy = self.positive("sy", "ширину листа")?;
-        let thickness = self.positive("sz", "толщину листа")?;
+        if !self.by_length {
+            self.positive("sz", "толщину листа")?;
+        }
         let x = if self.whole_sheet {
             sx
         } else {
@@ -207,12 +238,13 @@ impl Order {
         let sheet = sx * sy;
 
         let capacity = (sheet * n).checked_div(area).ok_or(OVERFLOW)?.floor();
-        let (minutes, machine, wear, cut) = if self.by_length {
-            (D::ZERO, D::ZERO, D::ZERO, Some(self.cut_cost(thickness)?))
+        let (minutes, machine, tools, cut) = if self.by_length {
+            (D::ZERO, D::ZERO, Vec::new(), Some(self.cut_cost()?))
         } else {
             let (minutes, machine, wear) = self.tool_costs()?;
             (minutes, machine, wear, None)
         };
+        let wear: D = tools.iter().map(|tool| tool.cost).sum();
         let tax = self.read("tax", "Налог")?;
         let markup = self.read("markup", "Наценка")?;
         if tax >= D::from(100) || markup > D::from(10000) {
@@ -222,8 +254,19 @@ impl Order {
             .checked_mul(self.read("price", "Цена листа")?)
             .ok_or(OVERFLOW)?
             / sheet;
-        let prep = self.read("prep", "Подготовка")?;
-        let finish = self.read("finish", "Постобработка")?;
+        let prep = self.read("prep_minutes", "Время подготовки")?
+            * self.read("prep_rate", "Ставка подготовки")?
+            / D::from(60);
+        let changes = self.tool_changes();
+        let change_cost = if changes == 0 {
+            D::ZERO
+        } else {
+            self.read("tool_change", "Смена фрезы")? * D::from(changes)
+        };
+        let fixed = prep + change_cost;
+        let finish = self.read("finish_minutes", "Время постобработки")?
+            * self.read("finish_rate", "Ставка постобработки")?
+            / D::from(60);
         let minimum = self.read("min", "Минимум")?;
         let charged_material = if self.customer_material {
             D::ZERO
@@ -231,25 +274,21 @@ impl Order {
             material
         };
         let variable = machine + wear + cut.as_ref().map_or(D::ZERO, |c| c.cost) + finish * n;
-        if variable.is_zero() && prep.is_zero() && charged_material.is_zero() {
+        if variable.is_zero() && fixed.is_zero() && charged_material.is_zero() {
             return Err("Укажите стоимость работ или материала".into());
         }
-        let tariff_extra = cut
-            .as_ref()
-            .and_then(|c| c.tariff.map(|rate| (rate * c.length - c.cost).max(D::ZERO)))
-            .unwrap_or_default();
         let costs = BatchCosts {
-            fixed: prep,
+            fixed,
             variable,
             material: charged_material,
             whole_sheet: self.whole_sheet,
-            tariff_extra,
+
             markup,
             tax,
             minimum,
         };
         let mode = usize::from(self.by_length);
-        let work = cut.as_ref().map_or(minutes, |c| c.length * c.passes);
+        let work = cut.as_ref().map_or(minutes, |c| c.length);
         validate(5 + mode, &self.tiers[mode])?;
 
         let quotes = quantities(&self.tiers[mode], qty, capacity, work)?
@@ -263,7 +302,9 @@ impl Order {
             material,
             machine,
             wear,
+            tools,
             prep,
+            change_cost,
             finish: finish * n,
             tax,
             capacity,
@@ -286,15 +327,22 @@ pub struct Quote {
 
 #[derive(Debug)]
 pub struct Cut {
+    pub depth: D,
     pub length: D,
-    pub passes: D,
-    pub tariff: Option<D>,
-    pub estimated_minutes: Option<D>,
+    pub rate: D,
+    pub cost: D,
+}
+
+#[derive(Debug)]
+pub struct ToolWear {
+    pub minutes: D,
+    pub percent: D,
     pub cost: D,
 }
 
 #[derive(Debug)]
 pub struct Report {
+    pub tools: Vec<ToolWear>,
     pub cut: Option<Cut>,
     pub qty: u32,
     pub quotes: Vec<Quote>,
@@ -302,6 +350,7 @@ pub struct Report {
     pub machine: D,
     pub wear: D,
     pub prep: D,
+    pub change_cost: D,
     pub finish: D,
     pub tax: D,
     pub capacity: D,

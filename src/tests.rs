@@ -44,8 +44,10 @@ fn example() -> Order {
         ("price", "8000"),
         ("x", "450"),
         ("y", "600"),
-        ("prep", "300"),
-        ("finish", "10"),
+        ("prep_minutes", "30"),
+        ("prep_rate", "600"),
+        ("finish_minutes", "1"),
+        ("finish_rate", "600"),
         ("tax", "6"),
     ] {
         o.fields.insert(k.into(), v.into());
@@ -104,6 +106,26 @@ fn cost_and_tiers() {
     assert!(r.quotes[2].percent <= D::from(100));
 }
 #[test]
+fn tool_changes_are_fixed_per_batch() {
+    let mut o = example();
+    assert_eq!(o.calculate().unwrap().change_cost, D::ZERO);
+    o.tools.extend([o.tools[0].clone(), o.tools[0].clone()]);
+    let charged = o.calculate().unwrap();
+    assert_eq!(charged.change_cost, D::from(40));
+    o.fields.insert("tool_change".into(), "0".into());
+    let free = o.calculate().unwrap();
+    for (a, b) in charged.quotes.iter().zip(&free.quotes) {
+        assert_eq!(a.cost - b.cost, D::from(40));
+    }
+    o.fields.insert("tool_change".into(), "-1".into());
+    assert!(o.calculate().is_err());
+    o.by_length = true;
+    o.fields.insert("length".into(), "30".into());
+    o.fields.insert("meter_price".into(), "50".into());
+    assert_eq!(o.calculate().unwrap().change_cost, D::ZERO);
+}
+
+#[test]
 fn individual_tools() {
     let mut o = example();
     o.tools.push(Fields::from([
@@ -111,7 +133,11 @@ fn individual_tools() {
         ("minutes".into(), "20".into()),
         ("price".into(), "900".into()),
     ]));
-    assert_eq!(o.calculate().unwrap().wear, D::from(50));
+    let report = o.calculate().unwrap();
+    assert_eq!(report.wear, D::from(50));
+    assert_eq!(report.tools[0].cost, D::from(25));
+    assert_eq!(report.tools[1].cost, D::from(25));
+    assert_eq!(report.tools[1].percent.round_dp(2), D::new(278, 2));
     o.tools[1].insert("minutes".into(), "-1".into());
     assert!(o.calculate().is_err());
 }
@@ -167,13 +193,13 @@ fn catalog_and_order_roundtrip() {
     assert!(history.is_empty() && errors.is_empty(), "{errors:?}");
     let mut o = example();
     o.tiers = [tables[5].clone(), tables[6].clone()];
-    o.plywood = tables[7].clone();
+    o.cut_prices = tables[7].clone();
     storage::save_order(&path, o.clone()).unwrap();
     tables[7][0].value = "26".into();
     storage::save_catalog(&path, 7, tables[7].clone()).unwrap();
     tables[5][0].value = "1,2".into();
     storage::save_catalog(&path, 5, tables[5].clone()).unwrap();
-    std::fs::write(path.join("orders-v2/broken.toml"), "bad[").unwrap();
+    std::fs::write(path.join("orders-v3/broken.toml"), "bad[").unwrap();
     let (loaded, history, errors) = storage::load(&path);
     assert_eq!(history.len(), 1);
     assert_eq!(errors.len(), 1);
@@ -201,28 +227,27 @@ fn length_pricing() {
     o.tools.clear();
     for (k, v) in [
         ("length", "2,5"),
-        ("cut_rate", "60"),
-        ("depth", "2"),
+        ("meter_price", "180"),
         ("rate", ""),
         ("life", ""),
     ] {
         o.fields.insert(k.into(), v.into());
     }
     let report = o.calculate().unwrap();
-    o.tiers[1][1].name = "7,5".into();
+    o.tiers[1][1].name = "2,5".into();
     assert_eq!(o.calculate().unwrap().current().mult, D::new(95, 2));
     let cut = report.cut.as_ref().unwrap();
-    assert_eq!(cut.passes, D::from(3));
+    assert_eq!(cut.rate, D::from(180));
     assert_eq!(cut.cost, D::from(450));
     assert_eq!(report.current().cost, report.material + D::from(850));
     o.customer_material = true;
     let report = o.calculate().unwrap();
     assert_eq!(report.quotes[0].cost, D::from(355));
     assert_eq!(report.current().cost, D::from(850));
-    o.fields.insert("depth".into(), "2.5".into());
-    assert_eq!(o.calculate().unwrap().cut.unwrap().passes, D::from(2));
-    assert_eq!(o.calculate().unwrap().current().mult, D::ONE);
-    o.fields.insert("depth".into(), "0".into());
+    o.partial_cut = true;
+    o.fields.insert("cut_depth".into(), "2.5".into());
+    assert_eq!(o.calculate().unwrap().current().mult, D::new(95, 2));
+    o.fields.insert("cut_depth".into(), "0".into());
     assert!(o.calculate().is_err());
 }
 
@@ -266,8 +291,7 @@ fn excessive_cut_workload_returns_an_error_without_overflowing() {
         ("y", "1"),
         ("sz", "1000000000"),
         ("length", "1000000000"),
-        ("depth", "0.000001"),
-        ("cut_rate", "0.000001"),
+        ("meter_price", "1000000000"),
     ] {
         order.fields.insert(key.into(), value.into());
     }
@@ -277,9 +301,9 @@ fn excessive_cut_workload_returns_an_error_without_overflowing() {
     );
 }
 
-fn plywood_order() -> Order {
+fn cut_prices_order() -> Order {
     let path = std::path::PathBuf::from("target").join(format!(
-        "plywood-{}-{}",
+        "cut_prices-{}-{}",
         std::process::id(),
         chrono::Local::now().timestamp_nanos_opt().unwrap()
     ));
@@ -288,51 +312,125 @@ fn plywood_order() -> Order {
     std::fs::remove_dir_all(path).unwrap();
     let mut o = Order::blank([tables[5].clone(), tables[6].clone()], tables[7].clone());
     o.by_length = true;
-    for (key, value) in [
-        ("length", "30"),
-        ("depth", "3"),
-        ("x", "500"),
-        ("y", "500"),
-        ("sz", "18"),
-    ] {
+    for (key, value) in [("length", "30"), ("x", "500"), ("y", "500"), ("sz", "18")] {
         o.fields.insert(key.into(), value.into());
     }
     o
 }
 
 #[test]
-fn plywood_prices_for_thirty_meters() {
-    let mut o = plywood_order();
-    o.plywood.reverse();
-    for (thickness, total) in [("6", 1334), ("10", 2259), ("12", 2259), ("18", 2824)] {
+fn contour_prices_for_thirty_meters() {
+    let mut o = cut_prices_order();
+    o.cut_prices.reverse();
+    for (thickness, total) in [
+        ("6", 1465),
+        ("8", 1889),
+        ("10", 2044),
+        ("12", 2545),
+        ("18", 2699),
+    ] {
         o.fields.insert("sz".into(), thickness.into());
         let r = o.calculate().unwrap();
         assert_eq!(r.current().total, D::from(total), "{} мм", thickness);
     }
     let report = o.calculate().unwrap();
-    assert_eq!(report.current().cost, D::new(14625, 1));
-    assert_eq!(report.current().profit, D::new(13615, 1));
-    o.fields.insert("speed".into(), "1".into());
-    let slow = o.calculate().unwrap();
-    assert_eq!(slow.current().cost, D::from(2925));
-    assert_eq!(slow.current().total, D::from(3671));
-    o.fields.insert("speed".into(), "0".into());
-    assert!(o.calculate().is_err());
-    o.fields.insert("speed".into(), "2".into());
+    assert_eq!(report.current().cost, D::from(2100));
+    assert_eq!(report.current().profit, D::from(599));
+    for field in ["rate", "life", "speed", "tool_price"] {
+        o.fields.remove(field);
+    }
+    assert_eq!(o.calculate().unwrap().current().total, D::from(2699));
     o.fields.insert("sz".into(), "30.01".into());
     assert!(o.calculate().is_err());
 }
 
 #[test]
 fn service_minimum_excludes_stock() {
-    let mut o = plywood_order();
+    let mut o = cut_prices_order();
     o.fields.insert("length".into(), "1".into());
     o.fields.insert("price".into(), "9000".into());
-    assert_eq!(o.calculate().unwrap().current().total, D::from(2300));
+    assert_eq!(o.calculate().unwrap().current().total, D::from(1800));
     o.whole_sheet = true;
-    assert_eq!(o.calculate().unwrap().current().total, D::from(12700));
+    assert_eq!(o.calculate().unwrap().current().total, D::from(12200));
     o.customer_material = true;
-    assert_eq!(o.calculate().unwrap().current().total, D::from(1000));
+    assert_eq!(o.calculate().unwrap().current().total, D::from(500));
     o.fields.insert("min".into(), "0".into());
-    assert_eq!(o.calculate().unwrap().current().total, D::from(98));
+    assert_eq!(o.calculate().unwrap().current().total, D::from(91));
+}
+
+#[test]
+fn any_material_supports_contour_rates_and_manual_override() {
+    let mut order = cut_prices_order();
+    order.fields.insert("material".into(), "Новый".into());
+    assert!(order.calculate().is_err());
+    let rate = Preset {
+        name: "новый".into(),
+        depth: "18".into(),
+        value: "50".into(),
+    };
+    order.cut_prices.push(rate.clone());
+    assert!(validate(7, &order.cut_prices).is_ok());
+    assert_eq!(order.calculate().unwrap().current().cost, D::from(1500));
+    order.fields.insert("meter_price".into(), "40".into());
+    assert_eq!(order.calculate().unwrap().current().cost, D::from(1200));
+    order.fields.insert("meter_price".into(), "0".into());
+    assert!(order.calculate().is_err());
+    order.cut_prices.push(rate);
+    assert!(validate(7, &order.cut_prices).is_err());
+}
+
+#[test]
+fn depth_selects_rate_but_discount_uses_contour_length() {
+    let mut o = cut_prices_order();
+    let full = o.calculate().unwrap();
+    o.partial_cut = true;
+    o.fields.insert("cut_depth".into(), "6".into());
+    let shallow = o.calculate().unwrap();
+    assert_eq!(shallow.current().cost, D::from(1140));
+    assert_eq!(full.current().mult, shallow.current().mult);
+    o.fields.insert("cut_depth".into(), "6,01".into());
+    assert_eq!(o.calculate().unwrap().current().cost, D::from(1470));
+    o.fields.insert("cut_depth".into(), "19".into());
+    assert!(o.calculate().is_err());
+    o.partial_cut = false;
+    o.fields.insert("sz".into(), "6".into());
+    assert_eq!(o.calculate().unwrap().current().cost, D::from(1140));
+}
+
+#[test]
+fn material_catalog_is_independent_of_depth_rates() {
+    let path = std::path::PathBuf::from("target").join(format!(
+        "cnc-rates-{}-{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap()
+    ));
+    let (tables, _, errors) = storage::load(&path);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut order = Order::blank([tables[5].clone(), tables[6].clone()], tables[7].clone());
+    for m in &tables[0] {
+        order.fields.insert("material".into(), m.name.clone());
+        assert!(order.cut_parameters().is_ok(), "{}", m.name);
+    }
+    let mut materials = tables[0].clone();
+    materials.remove(0);
+    storage::save_catalog(&path, 0, materials).unwrap();
+    let (after, _, errors) = storage::load(&path);
+    assert!(errors.is_empty());
+    assert_eq!(after[7], tables[7]);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn empty_rate_table_names_persist() {
+    let path = std::path::PathBuf::from("target").join(format!(
+        "rate-table-names-{}-{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap()
+    ));
+    let names = vec!["Новый материал".to_owned()];
+    storage::save_rate_table_names(&path, &names).unwrap();
+    assert_eq!(storage::load_rate_table_names(&path).unwrap(), names);
+    storage::save_rate_table_names(&path, &[]).unwrap();
+    assert!(storage::load_rate_table_names(&path).unwrap().is_empty());
+    std::fs::remove_dir_all(path).unwrap();
 }

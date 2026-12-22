@@ -13,6 +13,74 @@ impl Calc {
             )))
     }
 
+    fn cut_rate_input(&self, order: &Order) -> Div {
+        let entries: Vec<_> = self.tables[0]
+            .iter()
+            .map(|material| {
+                let mut probe = order.clone();
+                probe
+                    .fields
+                    .insert("material".into(), material.name.clone());
+                probe.fields.insert("meter_price".into(), String::new());
+                let rate = probe
+                    .cut_parameters()
+                    .ok()
+                    .map(|(_, rate)| format!("{} ₽/м", rate.normalize()))
+                    .unwrap_or_else(|| "Нет ставки".into());
+                (material.name.clone(), material.value.clone(), rate)
+            })
+            .collect();
+        let material = self.fields["material"].clone();
+        let life = self.fields["life"].clone();
+        let manual = self.fields["meter_price"].clone();
+        let trigger = Button::new("cut-rate-material")
+            .ghost()
+            .xsmall()
+            .icon(gpui_component::Icon::new(IconName::ChevronsUpDown))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                menu = menu.min_w(px(238.));
+                for (name, resource, rate) in &entries {
+                    let (name, resource, rate) = (name.clone(), resource.clone(), rate.clone());
+                    let (material, life, manual) = (material.clone(), life.clone(), manual.clone());
+                    let title = name.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .text_size(px(13.))
+                                .child(title.clone())
+                                .child(label(rate.clone()))
+                        })
+                        .on_click(move |_, w, cx| {
+                            set(&material, name.clone(), w, cx);
+                            set(&life, resource.clone(), w, cx);
+                            set(&manual, String::new(), w, cx);
+                        }),
+                    );
+                }
+                menu
+            });
+        let automatic = if order.fields["meter_price"].trim().is_empty() {
+            order
+                .cut_parameters()
+                .ok()
+                .map(|(_, rate)| rate.normalize().to_string())
+        } else {
+            None
+        };
+        let mut input = Input::new(&self.fields["meter_price"]);
+        if let Some(rate) = automatic {
+            input = input.prefix(label(rate));
+        }
+        col()
+            .gap_0()
+            .flex_1()
+            .min_w_0()
+            .child(label("₽/м контура"))
+            .child(input.suffix(div().mr(px(-6.)).child(trigger)))
+    }
+
     fn cutting(&self, _width: Pixels, cx: &mut Context<Self>) -> Div {
         let e = &self.fields;
         let modes = gpui_component::radio::RadioGroup::horizontal("calculation-mode")
@@ -27,21 +95,8 @@ impl Calc {
                     .label("По погонным метрам (2D раскрой)"),
             )
             .mb_1()
-            .on_change(cx.listener(move |s, index: &usize, w, cx| {
+            .on_change(cx.listener(move |s, index: &usize, _, cx| {
                 let by_length = *index == 1;
-                if by_length && !s.by_length {
-                    let name = s.fields["material"].read(cx).value().trim().to_lowercase();
-                    if let Some(p) = s.tables[0]
-                        .iter()
-                        .find(|p| p.name.trim().to_lowercase() == name)
-                    {
-                        for (key, value) in [("cut_rate", &p.cut_rate), ("depth", &p.depth)] {
-                            if s.fields[key].read(cx).value().trim().is_empty() {
-                                set(&s.fields[key], value.clone(), w, cx);
-                            }
-                        }
-                    }
-                }
                 s.by_length = by_length;
                 cx.notify()
             }));
@@ -49,23 +104,59 @@ impl Calc {
             .w_full()
             .gap(px(7.))
             .child(modes)
-            .child(if self.by_length && is_plywood(e["material"].read(cx).value().as_ref()){
-col().gap(px(7.))
-.child(row().child(named(e,"length","Контур партии, м")).child(named(e,"depth","Проход, мм")).child(named(e,"speed","Средняя, м/мин")))
-.child(row().child(self.combo("rate","Станок, ₽/ч",2,"₽/ч")).child(named(e,"tool_price","Фреза, ₽")).child(named(e,"life","Ресурс, ч")))
-.child(label("Фанера · Укажите среднюю скорость с учётом замедлений. База цены — большее из тарифа по толщине и затрат на рез."))
-}else if self.by_length {
+            .child(if self.by_length {
+                let order = self.order(cx);
+                let preview = order.cut_parameters();
                 col()
                     .gap(px(7.))
                     .child(
-                        row()
-                            .child(named(e, "length", "Длина на партию, м"))
-                            .child(named(e, "cut_rate", "₽/м за проход"))
-                            .child(named(e, "depth", "Проход, мм")),
+                        row().child(
+                            gpui_component::checkbox::Checkbox::new("through-cut")
+                                .label("Сквозной рез")
+                                .checked(!self.partial_cut)
+                                .on_click(cx.listener(|s, checked: &bool, w, cx| {
+                                    s.partial_cut = !*checked;
+                                    if s.partial_cut {
+                                        let thickness = s.fields["sz"].read(cx).value().to_string();
+                                        set(&s.fields["cut_depth"], thickness, w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                     )
-                    .child(label(
-                        "Длина контура без повторов. Тариф включает станок и износ фрезы.",
-                    ))
+                    .child(
+                        row()
+                            .child(named(e, "length", "Контур партии, м"))
+                            .child(if self.partial_cut {
+                                named(e, "cut_depth", "Глубина реза, мм")
+                            } else {
+                                col()
+                                    .gap_0()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(label("Глубина реза, мм"))
+                                    .child(
+                                        div()
+                                            .h(px(28.))
+                                            .flex()
+                                            .items_center()
+                                            .px_2()
+                                            .rounded_sm()
+                                            .bg(rgb(0x282b30))
+                                            .text_color(rgb(MUTED))
+                                            .child(order.fields["sz"].clone()),
+                                    )
+                            })
+                            .child(self.cut_rate_input(&order)),
+                    )
+                    .child(label(match preview {
+                        Ok((depth, rate)) => format!(
+                            "Глубина {} мм · {} ₽/м до наценки и налога",
+                            depth.normalize(),
+                            rate.normalize()
+                        ),
+                        Err(err) => err,
+                    }))
             } else {
                 col()
                     .gap(px(7.))
@@ -83,13 +174,18 @@ col().gap(px(7.))
                                         &self.tables[0],
                                         PresetField::ToolLife(e),
                                     )),
-                            ),
+                            )
+                            .child(named(e, "tool_change", "Смена фрезы, ₽ / раз")),
                     )
+                    .child(label(format!(
+                        "Смен на партию · {}",
+                        self.tools.len().saturating_sub(1)
+                    )))
                     .child(self.tool_table(cx))
             })
     }
 
-    fn material(&self, cx: &mut Context<Self>) -> Div {
+    fn material(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let e = &self.fields;
         col()
             .w_full()
@@ -137,13 +233,15 @@ col().gap(px(7.))
             ))
             .child(
                 row()
-                    .child(dimensions(e, "sx", "sy", "Размер листа, мм"))
+                    .child(dimensions(e, "sx", "sy", "Размер листа, мм", window, cx))
                     .child(dimensions_enabled(
                         e,
                         "x",
                         "y",
                         "Кусок на партию, мм",
                         !self.whole_sheet,
+                        window,
+                        cx,
                     )),
             )
             .child(row().child(named(e, "sz", "Толщина, мм")).child(named(
@@ -153,13 +251,18 @@ col().gap(px(7.))
             )))
     }
 
-    pub(super) fn form(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn form(
+        &self,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let e = &self.fields;
         col()
             .id("form")
             .overflow_y_scrollbar()
             .flex_1()
-            .when(width >= px(850.), |d| d.max_w(px(540.)))
+            .when(width >= px(850.), |d| d.max_w(px(700.)))
             .min_w_0()
             .h_full()
             .px_4()
@@ -204,7 +307,7 @@ col().gap(px(7.))
                         cx.notify();
                     }))
                     .item(|item| {
-                        self.form_section(item, 0, "Материал и раскрой", self.material(cx))
+                        self.form_section(item, 0, "Материал и раскрой", self.material(window, cx))
                     })
                     .item(|item| self.form_section(item, 1, "Резка", self.cutting(width, cx)))
                     .item(|item| {
@@ -212,11 +315,23 @@ col().gap(px(7.))
                             item,
                             2,
                             "Подготовка и постобработка",
-                            col().w_full().gap(px(7.)).child(
-                                row()
-                                    .child(named(e, "prep", "Подготовка, ₽ / заказ"))
-                                    .child(named(e, "finish", "Постобработка, ₽ / шт.")),
-                            ),
+                            col()
+                                .w_full()
+                                .gap(px(7.))
+                                .child(
+                                    row()
+                                        .child(named(e, "prep_minutes", "Подготовка, мин / заказ"))
+                                        .child(named(e, "prep_rate", "Подготовка, ₽ / ч")),
+                                )
+                                .child(
+                                    row()
+                                        .child(named(
+                                            e,
+                                            "finish_minutes",
+                                            "Постобработка, мин / шт.",
+                                        ))
+                                        .child(named(e, "finish_rate", "Постобработка, ₽ / ч")),
+                                ),
                         )
                     })
                     .item(|item| {
@@ -228,7 +343,7 @@ col().gap(px(7.))
                                 row()
                                     .child(self.combo("markup", "Наценка, %", 3, "%"))
                                     .child(self.combo("tax", "Налог, %", 4, "%"))
-                                    .child(named(e, "min", "Мин. работ, ₽")),
+                                    .child(named(e, "min", "Мин. цена, ₽")),
                             ),
                         )
                     }),

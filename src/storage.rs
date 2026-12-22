@@ -14,7 +14,7 @@ const DEFAULTS: [&str; 8] = [
     include_str!("../defaults/tax.toml"),
     include_str!("../defaults/tiers.toml"),
     include_str!("../defaults/cut_tiers.toml"),
-    include_str!("../defaults/plywood.toml"),
+    include_str!("../defaults/cut_prices.toml"),
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -62,11 +62,12 @@ fn rename_catalog_fields(
         let name_key = match group {
             5 => "min_minutes",
             6 => "min_pass_meters",
-            7 => "max_mm",
+            7 => "material",
             _ => "name",
         };
         for (internal, external) in [
             ("name", name_key),
+            ("depth", if group == 7 { "max_mm" } else { "depth" }),
             ("markup_multiplier", CATALOG_VALUE_KEYS[group]),
         ] {
             if internal != external {
@@ -81,6 +82,30 @@ fn rename_catalog_fields(
         }
     }
     Ok(())
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct RateTableNames {
+    names: Vec<String>,
+}
+
+pub fn load_rate_table_names(root: &Path) -> Result<Vec<String>, String> {
+    let path = root.join("depth_table_names.toml");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    toml::from_str::<RateTableNames>(&text)
+        .map(|v| v.names)
+        .map_err(|e| e.to_string())
+}
+
+pub fn save_rate_table_names(root: &Path, names: &[String]) -> Result<(), String> {
+    let text = toml::to_string_pretty(&RateTableNames {
+        names: names.to_vec(),
+    })
+    .map_err(|e| e.to_string())?;
+    write(&root.join("depth_table_names.toml"), &text)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -143,7 +168,7 @@ pub fn load(root: &Path) -> (Vec<Rows>, Vec<Saved>, Vec<String>) {
 
 fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
     let mut history = vec![];
-    let dir = root.join("orders-v2");
+    let dir = root.join("orders-v3");
     match fs::read_dir(dir) {
         Ok(files) => {
             for file in files {
@@ -162,7 +187,13 @@ fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
                     let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
                     let mut saved: Saved = toml::from_str(&text).map_err(|e| e.to_string())?;
                     saved.path = path.clone();
+                    saved.order.fields.entry("cut_depth".into()).or_default();
                     let blank = Order::blank(Default::default(), vec![]);
+                    saved
+                        .order
+                        .fields
+                        .entry("tool_change".to_owned())
+                        .or_insert_with(|| "0".into());
                     if !blank
                         .fields
                         .keys()
@@ -205,7 +236,7 @@ pub fn save_order(root: &Path, order: Order) -> Result<Saved, String> {
     let total = order.calculate()?.current().total.to_string();
     let now = chrono::Local::now();
     let path = existing.map(|s| s.path).unwrap_or_else(|| {
-        root.join("orders-v2").join(format!(
+        root.join("orders-v3").join(format!(
             "{}-{}.toml",
             now.format("%Y%m%d-%H%M%S-%f"),
             std::process::id()

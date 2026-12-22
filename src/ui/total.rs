@@ -54,8 +54,14 @@ impl Calc {
         cx: &mut Context<Self>,
     ) -> Div {
         let q = report.current();
+        let detail = report
+            .cut
+            .as_ref()
+            .filter(|_| order.partial_cut)
+            .map(|c| format!(", глубина реза {} мм", c.depth.normalize()))
+            .unwrap_or_default();
         let offer = format!(
-            "{} · {} {} мм. {} шт. × {}. Итого {}{}.",
+            "{} · {} {} мм{detail}. {} шт. × {}. Итого {}{}.",
             order.title(),
             order.fields["material"],
             order.fields["sz"],
