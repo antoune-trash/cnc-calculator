@@ -60,7 +60,8 @@ fn rename_catalog_fields(
         let row = row
             .as_table_mut()
             .ok_or("Некорректная строка справочника")?;
-        if !writing && row.len() != if group == 7 { 3 } else { 2 } {
+        let extra = group == 7 || (group == MACHINES && row.contains_key("machine"));
+        if !writing && row.len() != 2 + usize::from(extra) {
             return Err("Неверный набор полей справочника".into());
         }
         let name_key = match group {
@@ -144,7 +145,7 @@ pub fn load_defaults(root: &Path) -> Result<Fields, String> {
 }
 
 fn check_defaults(fields: &Fields) -> Result<(), String> {
-    if fields.len() != PARAMS.len() {
+    if fields.len() != PARAMS.len() + usize::from(fields.contains_key("machine_name")) {
         return Err("Неверный набор полей calculator.toml".into());
     }
     for (key, title, _) in PARAMS {
@@ -252,7 +253,12 @@ fn check_order(order: &Order) -> Result<(), String> {
     validate(6, &order.tiers[1])?;
     validate(7, &order.cut_prices)?;
     let blank = Order::blank(Default::default(), vec![]);
-    if !order.fields.keys().eq(blank.fields.keys()) {
+    if !order
+        .fields
+        .keys()
+        .filter(|k| k.as_str() != "machine_name")
+        .eq(blank.fields.keys())
+    {
         return Err("Неверный набор полей заказа".into());
     }
     for tool in &order.tools {
@@ -304,4 +310,35 @@ pub fn save_order(root: &Path, order: Order) -> Result<Saved, String> {
         &toml::to_string_pretty(&saved).map_err(|e| e.to_string())?,
     )?;
     Ok(saved)
+}
+pub fn hidden_extensions(root: &Path) -> Result<Vec<String>, String> {
+    let file = root.join("extensions.toml");
+    if !file.try_exists().map_err(|e| e.to_string())? {
+        return Ok(vec![]);
+    }
+    let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    toml::from_str::<Visibility>(&text)
+        .map(|v| v.hidden)
+        .map_err(|e| e.to_string())
+}
+#[derive(Serialize, Deserialize)]
+struct Visibility {
+    hidden: Vec<String>,
+}
+pub fn save_hidden(root: &Path, hidden: Vec<String>) -> Result<(), String> {
+    write(
+        &root.join("extensions.toml"),
+        &toml::to_string(&Visibility { hidden }).map_err(|e| e.to_string())?,
+    )
+}
+
+pub fn light_theme() -> bool {
+    fs::read_to_string(directory().join("theme.txt")).is_ok_and(|s| s.trim() == "light")
+}
+
+pub fn save_theme(light: bool) -> Result<(), String> {
+    write(
+        &directory().join("theme.txt"),
+        if light { "light" } else { "dark" },
+    )
 }

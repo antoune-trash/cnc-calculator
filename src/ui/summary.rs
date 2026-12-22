@@ -1,6 +1,32 @@
 use super::*;
 const SUMMARY_MAX_WIDTH: f32 = 700.;
 
+const COLORS: [u32; 5] = [BLUE, MINT, 0xf4bd74, 0xb59af6, 0xf08992];
+#[derive(Default)]
+pub(super) struct Chart {
+    from: [f32; 5],
+    target: [f32; 5],
+    start: Option<std::time::Instant>,
+}
+impl Chart {
+    fn sample(&mut self, values: [f32; 5], window: &Window) -> [f32; 5] {
+        let t = self
+            .start
+            .map_or(1., |start| (start.elapsed().as_secs_f32() / 0.32).min(1.));
+        let current = std::array::from_fn(|i| {
+            self.from[i] + (self.target[i] - self.from[i]) * t * t * (3. - 2. * t)
+        });
+        if self.target != values {
+            self.from = current;
+            self.target = values;
+            self.start = Some(std::time::Instant::now());
+            window.request_animation_frame()
+        } else if t < 1. {
+            window.request_animation_frame()
+        }
+        current
+    }
+}
 impl Calc {
     pub(super) fn summary(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let order = self.order(cx);
@@ -56,14 +82,14 @@ impl Calc {
                     "За шт.",
                     "Партия",
                 ])
-                .text_color(rgb(MUTED)),
+                .text_color(palette(MUTED)),
             );
         let mut tiers = order.tiers[usize::from(order.by_length)].clone();
         tiers.sort_by_key(|r| crate::model::number(&r.name, "Порог").unwrap_or_default());
         for tier in tiers {
             preview = preview.child(
                 cells(&[&tier.name, &format!("×{}", tier.value), "—", "—", "—", "—"])
-                    .text_color(rgb(MUTED)),
+                    .text_color(palette(MUTED)),
             );
         }
         col()
@@ -72,8 +98,13 @@ impl Calc {
             .child(
                 section()
                     .child(heading("Расчёт партии"))
-                    .child(div().text_size(px(26.)).text_color(rgb(MUTED)).child("— ₽"))
-                    .child(div().text_color(rgb(0xf1bd7b)).child(err)),
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .text_color(palette(MUTED))
+                            .child("— ₽"),
+                    )
+                    .child(div().text_color(palette(0xf1bd7b)).child(err)),
             )
             .child(
                 div()
@@ -103,7 +134,7 @@ impl Calc {
     fn cost_details(&self, order: &Order, report: &Report, cx: &mut Context<Self>) -> Div {
         let q = report.current();
         use rust_decimal::prelude::ToPrimitive;
-        let mut segments = Vec::new();
+        let mut shares = [0.; 5];
         let bar = div()
             .flex()
             .w_full()
@@ -113,13 +144,8 @@ impl Calc {
         let mut rows = Vec::new();
         let mut part = |color, title: String, amount: D| {
             let share = amount.checked_div(q.cost).unwrap_or_default();
-            if share > D::ZERO {
-                segments.push(
-                    div()
-                        .h_full()
-                        .w(relative(share.to_f32().unwrap_or_default()))
-                        .bg(rgb(color)),
-                );
+            if let Some(i) = COLORS.iter().position(|&c| c == color) {
+                shares[i] = share.to_f32().unwrap_or_default();
             }
             row()
                 .gap(px(4.))
@@ -128,15 +154,15 @@ impl Calc {
                         .size(px(8.))
                         .flex_none()
                         .rounded_full()
-                        .bg(rgb(if amount.is_zero() { LINE } else { color })),
+                        .bg(palette(if amount.is_zero() { LINE } else { color })),
                 )
                 .child(metric(&title, money(amount)).flex_1().min_w_0())
                 .child(
                     row()
                         .gap(px(4.))
                         .flex_none()
-                        .text_color(rgb(MUTED))
-                        .child(div().size(px(3.)).rounded_full().bg(rgb(MUTED)))
+                        .text_color(palette(MUTED))
+                        .child(div().size(px(3.)).rounded_full().bg(palette(MUTED)))
                         .child(label(format!("{:.1}%", share * D::from(100)))),
                 )
         };
@@ -219,9 +245,33 @@ impl Calc {
             "Подготовка и постобработка".into(),
             report.prep + report.finish,
         ));
+        let chart = self.motion.chart.clone();
         section()
             .child(heading("Себестоимость"))
-            .child(bar.children(segments))
+            .child(
+                bar.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, window, _| {
+                            let mut p = b.origin;
+                            for (color, k) in COLORS
+                                .into_iter()
+                                .zip(chart.borrow_mut().sample(shares, window))
+                            {
+                                let width = b.size.width * k;
+                                if width > px(0.) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(p, size(width, b.size.height)),
+                                        palette(color),
+                                    ));
+                                    p.x += width;
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            )
             .children(rows)
             .child(metric("Всего затрат", money(q.cost)))
             .when(q.minimum, |d| {
@@ -305,7 +355,7 @@ impl Calc {
                     "За шт.",
                     "Партия",
                 ])
-                .text_color(rgb(MUTED)),
+                .text_color(palette(MUTED)),
             );
         for t in &report.quotes {
             table = table.child(
@@ -326,7 +376,7 @@ impl Calc {
                     &money(t.total),
                 ])
                 .when(t.qty == q.qty, |d| {
-                    d.bg(rgb(0x243750)).text_color(rgb(BLUE))
+                    d.bg(palette(0x243750)).text_color(palette(BLUE))
                 }),
             );
         }

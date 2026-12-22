@@ -1,6 +1,6 @@
 use super::*;
 impl Calc {
-    pub(super) fn parameters(&self, global: bool) -> Div {
+    pub(super) fn parameters(&self, global: bool, cx: &App) -> Div {
         let disabled = !global && self.use_global;
         let e = if global {
             &self.draft
@@ -20,7 +20,7 @@ impl Calc {
         ] {
             let mut group = section()
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(palette(LINE))
                 .child(heading(title));
             for &key in keys {
                 let &(_, title, preset) = PARAMS.iter().find(|p| p.0 == key).unwrap();
@@ -31,7 +31,7 @@ impl Calc {
                             input.suffix(
                                 gpui_component::Icon::new(IconName::ChevronsUpDown)
                                     .xsmall()
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(palette(MUTED)),
                             )
                         },
                     ))
@@ -39,7 +39,11 @@ impl Calc {
                     div().child(preset_input(
                         key.into(),
                         &self.tables[i],
-                        PresetField::Value(&e[key], unit),
+                        if i == MACHINES {
+                            PresetField::Machine(e)
+                        } else {
+                            PresetField::Value(&e[key], unit)
+                        },
                     ))
                 } else {
                     field(e, key)
@@ -47,8 +51,20 @@ impl Calc {
                 group = group.child(
                     row()
                         .justify_between()
-                        .child(label(title))
-                        .child(div().w(px(140.)).child(input)),
+                        .child(col().flex_1().min_w_0().gap_0().child(label(title)).when(
+                            key == "rate",
+                            |d| {
+                                let name = e["machine_name"].read(cx).value().to_string();
+                                d.child(div().text_size(px(12.)).truncate().child(
+                                    if name.is_empty() {
+                                        "Станок не выбран".to_owned()
+                                    } else {
+                                        name
+                                    },
+                                ))
+                            },
+                        ))
+                        .child(div().flex_none().w(px(140.)).child(input)),
                 );
             }
             panel = panel.child(group);
@@ -120,7 +136,7 @@ impl Calc {
             .gap_0()
             .flex_1()
             .min_w_0()
-            .child(label("₽/м контура"))
+            .child(label("Цена за метр реза, ₽/м"))
             .child(input.suffix(div().mr(px(-6.)).child(trigger)))
     }
 
@@ -169,7 +185,7 @@ impl Calc {
                     )
                     .child(
                         row()
-                            .child(named(e, "length", "Контур партии, м"))
+                            .child(named(e, "length", "Общая длина реза, м"))
                             .child(if self.partial_cut {
                                 named(e, "cut_depth", "Глубина реза, мм")
                             } else {
@@ -185,8 +201,8 @@ impl Calc {
                                             .items_center()
                                             .px_2()
                                             .rounded_sm()
-                                            .bg(rgb(0x282b30))
-                                            .text_color(rgb(MUTED))
+                                            .bg(palette(0x282b30))
+                                            .text_color(palette(MUTED))
                                             .child(order.fields["sz"].clone()),
                                     )
                             })
@@ -259,7 +275,7 @@ impl Calc {
                     } else {
                         "В стоимость заказа войдёт весь лист."
                     })
-                    .text_color(rgb(0xf1bd7b)),
+                    .text_color(palette(0xf1bd7b)),
                 )
             })
             .child(row().pt_1().items_end().child(
@@ -278,7 +294,7 @@ impl Calc {
                         e,
                         "x",
                         "y",
-                        "Кусок на партию, мм",
+                        "Размер листа на партию, мм",
                         !self.whole_sheet,
                         window,
                         cx,
@@ -312,7 +328,7 @@ impl Calc {
             .px_4()
             .pb_4()
             .gap_0()
-            .bg(rgb(PANEL))
+            .bg(palette(PANEL))
             .child(
                 row()
                     .py_2()
@@ -356,7 +372,7 @@ impl Calc {
                                         .right(px(-5.))
                                         .size(px(8.))
                                         .rounded_full()
-                                        .bg(rgb(0xff922b)),
+                                        .bg(palette(0xff922b)),
                                 )
                             }),
                     ),
@@ -371,14 +387,16 @@ impl Calc {
                             .on_click(cx.listener(|s, checked: &bool, w, cx| {
                                 if !checked {
                                     for (k, v) in &s.defaults {
-                                        set(&s.fields[k], v.clone(), w, cx);
+                                        s.fields[k].update(cx, |input, cx| {
+                                            input.set_value(v.clone(), w, cx)
+                                        });
                                     }
                                 }
                                 s.use_global = *checked;
                                 cx.notify();
                             })),
                     )
-                    .child(self.parameters(false)),
+                    .child(self.parameters(false, cx)),
             );
         }
         panel
@@ -402,12 +420,12 @@ impl Calc {
                         |d| {
                             d.child(
                                 label("Заказ с таким названием будет перезаписан при сохранении")
-                                    .text_color(rgb(0xf1bd7b)),
+                                    .text_color(palette(0xf1bd7b)),
                             )
                         },
                     ),
             )
-            .child(div().w_full().border_t_1().border_color(rgb(LINE)))
+            .child(div().w_full().border_t_1().border_color(palette(LINE)))
             .child(
                 gpui_component::accordion::Accordion::new("order-sections")
                     .multiple(true)
@@ -432,8 +450,16 @@ impl Calc {
                                 .gap(px(7.))
                                 .child(
                                     row()
-                                        .child(named(e, "prep_minutes", "Подготовка, мин / заказ"))
-                                        .child(named(e, "setup_minutes", "Наладка, мин / заказ")),
+                                        .child(named(
+                                            e,
+                                            "prep_minutes",
+                                            "Подготовка УП, мин / заказ",
+                                        ))
+                                        .child(named(
+                                            e,
+                                            "setup_minutes",
+                                            "Наладка станка, мин / заказ",
+                                        )),
                                 )
                                 .child(named(e, "finish_minutes", "Постобработка, мин / шт.")),
                         )

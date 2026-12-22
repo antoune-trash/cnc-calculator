@@ -9,7 +9,7 @@ pub(super) fn col() -> Div {
 
 pub(super) fn label(text: impl Into<SharedString>) -> Div {
     div()
-        .text_color(rgb(MUTED))
+        .text_color(palette(MUTED))
         .text_size(px(12.))
         .child(text.into())
 }
@@ -71,9 +71,9 @@ pub(super) fn dimensions_enabled(
     col().gap_0().flex_1().min_w_0().child(label(title)).child(
         row()
             .gap_0()
-            .bg(rgb(0x2a2d34))
+            .bg(palette(0x2a2d34))
             .border_1()
-            .border_color(rgb(if focused { BLUE } else { 0x40434b }))
+            .border_color(palette(if focused { BLUE } else { 0x40434b }))
             .rounded_sm()
             .child(side(x))
             .child("×")
@@ -101,7 +101,20 @@ pub(super) fn values(e: &Editor, cx: &App) -> Fields {
 }
 
 pub(super) fn editors(fields: Fields, w: &mut Window, cx: &mut Context<Calc>) -> Editor {
-    field_editors(fields, None, w, cx)
+    let inputs = field_editors(fields, None, w, cx);
+    if let Some(name) = inputs.get("machine_name").cloned() {
+        cx.subscribe_in(
+            &inputs["rate"],
+            w,
+            move |_, _, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::Change) {
+                    name.update(cx, |v, cx| v.set_value(String::new(), w, cx));
+                }
+            },
+        )
+        .detach();
+    }
+    inputs
 }
 
 fn field_editors(
@@ -147,23 +160,28 @@ pub(super) fn catalog_editor(
     w: &mut Window,
     cx: &mut Context<Calc>,
 ) -> Editor {
-    field_editors(
-        Fields::from([
-            ("name".into(), r.name.clone()),
-            ("value".into(), r.value.clone()),
-            ("depth".into(), r.depth.clone()),
-        ]),
-        Some(group),
-        w,
-        cx,
-    )
+    let mut fields = Fields::from([
+        ("name".into(), r.name.clone()),
+        ("value".into(), r.value.clone()),
+        ("depth".into(), r.depth.clone()),
+    ]);
+    if group == MACHINES {
+        for &(key, _) in MACHINE_FIELDS {
+            fields.insert(key.into(), r.machine.get(key).cloned().unwrap_or_default());
+        }
+    }
+    field_editors(fields, Some(group), w, cx)
 }
 
 pub(super) fn set(e: &Entity<InputState>, s: String, w: &mut Window, cx: &mut App) {
-    e.update(cx, |v, cx| v.set_value(s, w, cx));
+    e.update(cx, |v, cx| {
+        v.set_value(s, w, cx);
+        cx.emit(InputEvent::Change);
+    });
 }
 pub(super) enum PresetField<'a> {
     Value(&'a Entity<InputState>, &'static str),
+    Machine(&'a Editor),
     Tool(&'a Editor),
     Material(&'a Editor),
     ToolLife(&'a Editor),
@@ -172,6 +190,7 @@ pub(super) enum PresetField<'a> {
 pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> impl IntoElement {
     use PresetField::*;
     let (name, value, unit) = match field {
+        Machine(e) => (Some(&e["machine_name"]), &e["rate"], "₽/ч"),
         Value(input, unit) => (None, input, unit),
         Tool(tool) => (Some(&tool["name"]), &tool["price"], "₽"),
         Material(e) | ToolLife(e) => (Some(&e["material"]), &e["life"], "ч"),
@@ -181,6 +200,7 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
         Material(e) | ToolLife(e) => Some(e["meter_price"].clone()),
         _ => None,
     };
+    let machine = matches!(field, Machine(_));
     let show_value = !matches!(field, Material(_));
     let input = Input::new(match field {
         Material(e) => &e["material"],
@@ -215,7 +235,12 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
                             })
                     })
                     .on_click(move |_, w, cx| {
-                        set(&target, r.value.clone(), w, cx);
+                        if machine {
+                            // Notify once via the name field, after both values have changed.
+                            target.update(cx, |input, cx| input.set_value(r.value.clone(), w, cx));
+                        } else {
+                            set(&target, r.value.clone(), w, cx);
+                        }
                         if let Some(manual) = &extra {
                             set(manual, String::new(), w, cx);
                         }
@@ -240,7 +265,7 @@ pub(super) fn metric(k: &str, v: String) -> Div {
                 .mx(px(6.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_color(rgb(0x343b46))
+                .text_color(palette(0x343b46))
                 .child("· ".repeat(200)),
         )
         .child(div().flex_shrink_0().child(v))

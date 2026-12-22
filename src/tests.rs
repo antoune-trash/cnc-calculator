@@ -375,6 +375,7 @@ fn any_material_supports_contour_rates_and_manual_override() {
         name: "новый".into(),
         depth: "18".into(),
         value: "50".into(),
+        ..Default::default()
     };
     order.cut_prices.push(rate.clone());
     assert!(validate(7, &order.cut_prices).is_ok());
@@ -472,4 +473,24 @@ fn calculator_defaults_roundtrip() {
     assert!(storage::load_defaults(&path).is_err());
     std::fs::remove_file(path.join("calculator.toml")).unwrap();
     std::fs::remove_dir(path).unwrap();
+}
+#[test]
+fn machine_settings_roundtrip() {
+    let path = std::path::PathBuf::from("target").join(format!(
+        "machine-{}-{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap()
+    ));
+    let (mut tables, _, errors) = storage::load(&path);
+    assert!(errors.is_empty(), "{errors:?}");
+    let rows = &mut tables[2];
+    rows[0].machine.insert("power_kw".into(), "2,2".into());
+    rows[0].machine.insert("change_type".into(), "auto".into());
+    storage::save_catalog(&path, 2, rows.clone()).unwrap();
+    assert_eq!(&storage::load(&path).0[2], rows);
+    rows[0].machine.insert("min_rpm".into(), "9000".into());
+    rows[0].machine.insert("max_rpm".into(), "8000".into());
+    assert!(storage::save_catalog(&path, 2, rows.clone()).is_err());
+    assert!(!storage::load(&path).0[2][0].machine.contains_key("min_rpm"));
+    std::fs::remove_dir_all(path).unwrap();
 }
