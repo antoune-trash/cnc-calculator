@@ -49,8 +49,10 @@ impl Calc {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let i = self.group;
+        let mut groups = GROUPS.to_vec();
+        groups.push(("", "Настройки расчёта", ""));
         let mut nav = col().gap_0p5().w(px(194.)).h_full().p_2().bg(rgb(PANEL));
-        for (idx, (_, title, _)) in GROUPS.iter().enumerate() {
+        for (idx, (_, title, _)) in groups.iter().enumerate() {
             nav = nav.child(
                 row()
                     .id(("group", idx))
@@ -61,9 +63,14 @@ impl Calc {
                     .hover(|d| d.bg(rgb(0x303238)))
                     .when(idx == i, |d| d.bg(rgb(0x34363b)))
                     .child(*title)
-                    .when(!self.errors[idx].is_empty(), |el| {
-                        el.child(div().text_color(rgb(0xf1bd7b)).child("•"))
-                    })
+                    .when(
+                        !self
+                            .errors
+                            .get(idx)
+                            .unwrap_or(&self.defaults_error)
+                            .is_empty(),
+                        |el| el.child(div().text_color(rgb(0xf1bd7b)).child("•")),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.group = idx;
 
@@ -72,26 +79,75 @@ impl Calc {
                     })),
             );
         }
-        let body = if i == 7 {
-            let available = width - if compact { px(40.) } else { px(242.) };
+        let max_width = if i == GROUPS.len() {
+            px(582.)
+        } else {
+            px(1000.)
+        };
+        let body = if i == GROUPS.len() {
+            col()
+                .id("global-settings")
+                .overflow_y_scrollbar()
+                .flex_1()
+                .h_full()
+                .p_4()
+                .gap_4()
+                .child(heading("Глобальные настройки расчёта"))
+                .child(self.parameters(true))
+                .child(
+                    row().child(
+                        Button::new("save-defaults")
+                            .primary()
+                            .label("Сохранить")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let fields = values(&s.draft, cx);
+                                let result = storage::save_defaults(&storage::directory(), &fields);
+                                match result {
+                                    Ok(()) => {
+                                        s.saved_inputs = editors(fields.clone(), w, cx);
+                                        s.defaults = fields;
+                                        s.defaults_error.clear();
+                                        s.show_notice("Настройки сохранены", cx);
+                                    }
+                                    Err(e) => {
+                                        s.defaults_error = format!("Настройки не сохранены · {e}");
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    ),
+                )
+                .child(label(self.defaults_error.clone()).text_color(rgb(0xf1bd7b)))
+                .into_any_element()
+        } else if i == 7 {
+            let content_width = width - if compact { px(0.) } else { px(202.) };
+            let available = content_width.min(max_width) - px(40.);
             self.rate_tables(available, cx).into_any_element()
         } else {
             self.standard_catalog(i, cx).into_any_element()
         };
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .justify_center()
+            .child(div().flex().size_full().max_w(max_width).child(body));
         if compact {
             let entity = cx.entity().downgrade();
             let selector = Button::new("settings-group")
                 .small()
                 .h(px(26.))
                 .ghost()
-                .label(GROUPS[i].1)
+                .label(groups[i].1)
                 .icon(
                     gpui_component::Icon::new(IconName::ChevronsUpDown)
                         .relative()
                         .top(px(1.)),
                 )
                 .dropdown_menu(move |mut menu, _, _| {
-                    for (idx, (_, title, _)) in GROUPS.iter().enumerate() {
+                    for (idx, (_, title, _)) in groups.iter().enumerate() {
                         let entity = entity.clone();
                         menu = menu.item(PopupMenuItem::new(*title).on_click(move |_, _, cx| {
                             let _ = entity.update(cx, |s, cx| {

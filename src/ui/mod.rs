@@ -42,6 +42,12 @@ pub(crate) struct Calc {
     open_sections: Vec<usize>,
     wear_open: bool,
     fields: Editor,
+    defaults: Fields,
+    saved_inputs: Editor,
+    draft: Editor,
+    defaults_error: String,
+    use_global: bool,
+    preferences: bool,
     tools: Vec<Editor>,
     customer_material: bool,
     whole_sheet: bool,
@@ -88,8 +94,12 @@ impl Calc {
 
 impl Calc {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tables, history, errors) = storage::load(&storage::directory());
+        let (tables, history, mut errors) = storage::load(&storage::directory());
         let o = Order::blank([tables[5].clone(), tables[6].clone()], tables[7].clone());
+        let defaults = storage::load_defaults(&storage::directory()).unwrap_or_else(|e| {
+            errors.push(format!("Настройки расчёта · {e}"));
+            calculator_defaults()
+        });
         let (rate_table_names, rate_names_error) =
             match storage::load_rate_table_names(&storage::directory()) {
                 Ok(names) => (names, String::new()),
@@ -113,6 +123,12 @@ impl Calc {
             details: false,
             open_sections: vec![0, 1],
             wear_open: false,
+            saved_inputs: editors(defaults.clone(), w, cx),
+            draft: editors(defaults.clone(), w, cx),
+            defaults,
+            defaults_error: String::new(),
+            use_global: true,
+            preferences: false,
             fields: editors(o.fields, w, cx),
             tiers: o.tiers,
             cut_prices: o.cut_prices,
@@ -149,8 +165,13 @@ impl Calc {
     }
 
     fn order(&self, cx: &App) -> Order {
+        let mut fields = values(&self.fields, cx);
+        if self.use_global {
+            fields.extend(self.defaults.clone());
+        }
         Order {
-            fields: values(&self.fields, cx),
+            use_global: self.use_global,
+            fields,
             tools: self.tools.iter().map(|e| values(e, cx)).collect(),
             tiers: self.tiers.clone(),
             cut_prices: self.cut_prices.clone(),
@@ -166,6 +187,8 @@ impl Calc {
         self.whole_sheet = order.whole_sheet;
         self.partial_cut = order.partial_cut;
         self.by_length = order.by_length;
+        self.preferences = false;
+        self.use_global = order.use_global;
         self.fields = editors(order.fields, w, cx);
         self.tools = order.tools.into_iter().map(|t| editors(t, w, cx)).collect();
         self.tiers = order.tiers;

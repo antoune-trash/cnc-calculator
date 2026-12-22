@@ -254,9 +254,13 @@ impl Order {
             .checked_mul(self.read("price", "Цена листа")?)
             .ok_or(OVERFLOW)?
             / sheet;
-        let prep = self.read("prep_minutes", "Время подготовки")?
-            * self.read("prep_rate", "Ставка подготовки")?
+        let setup = self.read("setup_minutes", "Время наладки")?
+            * self.read("setup_rate", "Ставка наладки")?
             / D::from(60);
+        let prep = setup
+            + self.read("prep_minutes", "Время подготовки")?
+                * self.read("prep_rate", "Ставка подготовки")?
+                / D::from(60);
         let changes = self.tool_changes();
         let change_cost = if changes == 0 {
             D::ZERO

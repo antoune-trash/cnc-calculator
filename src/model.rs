@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Fields = BTreeMap<String, String>;
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Preset {
     pub name: String,
     #[serde(rename = "markup_multiplier")]
@@ -83,7 +84,9 @@ pub fn validate(group: usize, rows: &Rows) -> Result<(), String> {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Order {
+    pub use_global: bool,
     pub fields: Fields,
     pub tools: Vec<Fields>,
     pub tiers: [Rows; 2],
@@ -91,7 +94,6 @@ pub struct Order {
     pub customer_material: bool,
     pub whole_sheet: bool,
 
-    #[serde(default)]
     pub partial_cut: bool,
     pub by_length: bool,
 }
@@ -121,6 +123,8 @@ impl Order {
             ("length", ""),
             ("cut_depth", ""),
             ("rate", "900"),
+            ("setup_minutes", "0"),
+            ("setup_rate", "500"),
             ("prep_minutes", "0"),
             ("prep_rate", "500"),
             ("tool_change", "20"),
@@ -134,6 +138,7 @@ impl Order {
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
         Self {
+            use_global: true,
             fields,
             tools: vec![],
             tiers,
@@ -152,4 +157,23 @@ impl Order {
             .cloned()
             .unwrap_or_else(|| "Без названия".into())
     }
+}
+
+pub const PARAMS: [(&str, &str, Option<(usize, &str)>); 8] = [
+    ("rate", "Машино-час, ₽/ч", Some((2, "₽/ч"))),
+    ("setup_rate", "Наладка станка, ₽/ч", None),
+    ("prep_rate", "Подготовка УП в CAM, ₽/ч", None),
+    ("finish_rate", "Постобработка, ₽/ч", None),
+    ("tool_change", "Смена фрезы, ₽", None),
+    ("markup", "Наценка на работу, %", Some((3, "%"))),
+    ("tax", "Налог, %", Some((4, "%"))),
+    ("min", "Минимум заказа, ₽", None),
+];
+
+pub fn calculator_defaults() -> Fields {
+    let order = Order::blank(Default::default(), vec![]);
+    PARAMS
+        .iter()
+        .map(|&(key, _, _)| (key.to_owned(), order.fields[key].clone()))
+        .collect()
 }

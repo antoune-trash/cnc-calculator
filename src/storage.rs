@@ -18,6 +18,7 @@ const DEFAULTS: [&str; 8] = [
 ];
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Catalog {
     rows: Rows,
 }
@@ -59,6 +60,9 @@ fn rename_catalog_fields(
         let row = row
             .as_table_mut()
             .ok_or("Некорректная строка справочника")?;
+        if !writing && row.len() != if group == 7 { 3 } else { 2 } {
+            return Err("Неверный набор полей справочника".into());
+        }
         let name_key = match group {
             5 => "min_minutes",
             6 => "min_pass_meters",
@@ -77,7 +81,9 @@ fn rename_catalog_fields(
                     (external, internal)
                 };
                 let field = row.remove(from).ok_or_else(|| format!("Нет поля {from}"))?;
-                row.insert(to.into(), field);
+                if row.insert(to.into(), field).is_some() {
+                    return Err(format!("Лишнее поле {to}"));
+                }
             }
         }
     }
@@ -85,6 +91,7 @@ fn rename_catalog_fields(
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RateTableNames {
     names: Vec<String>,
 }
@@ -109,6 +116,7 @@ pub fn save_rate_table_names(root: &Path, names: &[String]) -> Result<(), String
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Saved {
     pub date: String,
     pub order: Order,
@@ -124,6 +132,42 @@ pub fn directory() -> PathBuf {
             PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join("CncCalc")
         })
 }
+pub fn load_defaults(root: &Path) -> Result<Fields, String> {
+    let path = root.join("calculator.toml");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(calculator_defaults());
+    }
+    let fields = toml::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    check_defaults(&fields)?;
+    Ok(fields)
+}
+
+fn check_defaults(fields: &Fields) -> Result<(), String> {
+    if fields.len() != PARAMS.len() {
+        return Err("Неверный набор полей calculator.toml".into());
+    }
+    for (key, title, _) in PARAMS {
+        let n = number(
+            fields.get(key).ok_or_else(|| format!("Нет поля {key}"))?,
+            title,
+        )?;
+        if (key == "tax" && n >= rust_decimal::Decimal::from(100))
+            || (key == "markup" && n > rust_decimal::Decimal::from(10000))
+        {
+            return Err(format!("Проверьте значение · {title}"));
+        }
+    }
+    Ok(())
+}
+pub fn save_defaults(root: &Path, fields: &Fields) -> Result<(), String> {
+    check_defaults(fields)?;
+    write(
+        &root.join("calculator.toml"),
+        &toml::to_string_pretty(fields).map_err(|e| e.to_string())?,
+    )
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let run = || -> std::io::Result<()> {
@@ -168,7 +212,7 @@ pub fn load(root: &Path) -> (Vec<Rows>, Vec<Saved>, Vec<String>) {
 
 fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
     let mut history = vec![];
-    let dir = root.join("orders-v3");
+    let dir = root.join("orders");
     match fs::read_dir(dir) {
         Ok(files) => {
             for file in files {
@@ -187,20 +231,7 @@ fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
                     let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
                     let mut saved: Saved = toml::from_str(&text).map_err(|e| e.to_string())?;
                     saved.path = path.clone();
-                    saved.order.fields.entry("cut_depth".into()).or_default();
-                    let blank = Order::blank(Default::default(), vec![]);
-                    saved
-                        .order
-                        .fields
-                        .entry("tool_change".to_owned())
-                        .or_insert_with(|| "0".into());
-                    if !blank
-                        .fields
-                        .keys()
-                        .all(|k| saved.order.fields.contains_key(k))
-                    {
-                        return Err("Нет полей заказа".into());
-                    }
+                    check_order(&saved.order)?;
                     saved.order.calculate()?;
                     Ok(saved)
                 };
@@ -216,7 +247,27 @@ fn load_history(root: &Path, errors: &mut Vec<String>) -> Vec<Saved> {
     history.sort_by(|a, b| b.date.cmp(&a.date));
     history
 }
+fn check_order(order: &Order) -> Result<(), String> {
+    validate(5, &order.tiers[0])?;
+    validate(6, &order.tiers[1])?;
+    validate(7, &order.cut_prices)?;
+    let blank = Order::blank(Default::default(), vec![]);
+    if !order.fields.keys().eq(blank.fields.keys()) {
+        return Err("Неверный набор полей заказа".into());
+    }
+    for tool in &order.tools {
+        if !tool
+            .keys()
+            .map(String::as_str)
+            .eq(["minutes", "name", "price"])
+        {
+            return Err("Неверный набор полей фрезы".into());
+        }
+    }
+    Ok(())
+}
 pub fn save_order(root: &Path, order: Order) -> Result<Saved, String> {
+    check_order(&order)?;
     let title = order
         .fields
         .get("title")
@@ -236,7 +287,7 @@ pub fn save_order(root: &Path, order: Order) -> Result<Saved, String> {
     let total = order.calculate()?.current().total.to_string();
     let now = chrono::Local::now();
     let path = existing.map(|s| s.path).unwrap_or_else(|| {
-        root.join("orders-v3").join(format!(
+        root.join("orders").join(format!(
             "{}-{}.toml",
             now.format("%Y%m%d-%H%M%S-%f"),
             std::process::id()

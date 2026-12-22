@@ -1,16 +1,59 @@
 use super::*;
 impl Calc {
-    fn combo(&self, key: &str, title: &str, i: usize, unit: &'static str) -> Div {
-        col()
-            .gap_0()
-            .flex_1()
-            .min_w_0()
-            .child(label(title.to_string()))
-            .child(div().flex_1().min_w_0().child(preset_input(
-                key.into(),
-                &self.tables[i],
-                PresetField::Value(&self.fields[key], unit),
-            )))
+    pub(super) fn parameters(&self, global: bool) -> Div {
+        let disabled = !global && self.use_global;
+        let e = if global {
+            &self.draft
+        } else if disabled {
+            &self.saved_inputs
+        } else {
+            &self.fields
+        };
+        let mut panel = col().w_full();
+        for (title, keys) in [
+            ("Резка", &["rate", "tool_change"][..]),
+            (
+                "Подготовка и постобработка",
+                &["prep_rate", "setup_rate", "finish_rate"][..],
+            ),
+            ("Расчёт партии", &["markup", "tax", "min"][..]),
+        ] {
+            let mut group = section()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(heading(title));
+            for &key in keys {
+                let &(_, title, preset) = PARAMS.iter().find(|p| p.0 == key).unwrap();
+                let input = if disabled {
+                    div().child(Input::new(&e[key]).disabled(true).when(
+                        preset.is_some(),
+                        |input| {
+                            input.suffix(
+                                gpui_component::Icon::new(IconName::ChevronsUpDown)
+                                    .xsmall()
+                                    .text_color(rgb(MUTED)),
+                            )
+                        },
+                    ))
+                } else if let Some((i, unit)) = preset {
+                    div().child(preset_input(
+                        key.into(),
+                        &self.tables[i],
+                        PresetField::Value(&e[key], unit),
+                    ))
+                } else {
+                    field(e, key)
+                };
+                group = group.child(
+                    row()
+                        .justify_between()
+                        .child(label(title))
+                        .child(div().w(px(140.)).child(input)),
+                );
+            }
+            panel = panel.child(group);
+        }
+        panel
     }
 
     fn cut_rate_input(&self, order: &Order) -> Div {
@@ -161,21 +204,18 @@ impl Calc {
                 col()
                     .gap(px(7.))
                     .child(
-                        row()
-                            .child(self.combo("rate", "Станок, ₽/ч", 2, "₽/ч"))
-                            .child(
-                                col()
-                                    .gap_0()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(label("Ресурс фрезы, ч"))
-                                    .child(preset_input(
-                                        "material-life".into(),
-                                        &self.tables[0],
-                                        PresetField::ToolLife(e),
-                                    )),
-                            )
-                            .child(named(e, "tool_change", "Смена фрезы, ₽ / раз")),
+                        row().child(
+                            col()
+                                .gap_0()
+                                .flex_1()
+                                .min_w_0()
+                                .child(label("Ресурс фрезы, ч"))
+                                .child(preset_input(
+                                    "material-life".into(),
+                                    &self.tables[0],
+                                    PresetField::ToolLife(e),
+                                )),
+                        ),
                     )
                     .child(label(format!(
                         "Смен на партию · {}",
@@ -258,8 +298,12 @@ impl Calc {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let e = &self.fields;
-        col()
-            .id("form")
+        let panel = col()
+            .id(if self.preferences {
+                "order-settings"
+            } else {
+                "form"
+            })
             .overflow_y_scrollbar()
             .flex_1()
             .when(width >= px(850.), |d| d.max_w(px(700.)))
@@ -270,8 +314,76 @@ impl Calc {
             .gap_0()
             .bg(rgb(PANEL))
             .child(
+                row()
+                    .py_2()
+                    .justify_between()
+                    .child(heading(if self.preferences {
+                        "Настройки заказа"
+                    } else {
+                        "Заказ"
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                Button::new("order-options")
+                                    .link()
+                                    .small()
+                                    .icon(
+                                        gpui_component::Icon::new(if self.preferences {
+                                            IconName::ArrowLeft
+                                        } else {
+                                            IconName::Settings
+                                        })
+                                        .relative()
+                                        .top(px(1.)),
+                                    )
+                                    .label(if self.preferences {
+                                        "К расчёту"
+                                    } else {
+                                        "Настройки"
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.preferences = !s.preferences;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(!self.preferences && !self.use_global, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right(px(-5.))
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .bg(rgb(0xff922b)),
+                                )
+                            }),
+                    ),
+            );
+        if self.preferences {
+            return panel.child(
                 section()
-                    .child(heading("Заказ"))
+                    .child(
+                        gpui_component::checkbox::Checkbox::new("use-global")
+                            .label("Использовать глобальные настройки")
+                            .checked(self.use_global)
+                            .on_click(cx.listener(|s, checked: &bool, w, cx| {
+                                if !checked {
+                                    for (k, v) in &s.defaults {
+                                        set(&s.fields[k], v.clone(), w, cx);
+                                    }
+                                }
+                                s.use_global = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.parameters(false)),
+            );
+        }
+        panel
+            .child(
+                section()
                     .child(
                         row()
                             .child(named(e, "title", "Название детали или проекта"))
@@ -321,30 +433,9 @@ impl Calc {
                                 .child(
                                     row()
                                         .child(named(e, "prep_minutes", "Подготовка, мин / заказ"))
-                                        .child(named(e, "prep_rate", "Подготовка, ₽ / ч")),
+                                        .child(named(e, "setup_minutes", "Наладка, мин / заказ")),
                                 )
-                                .child(
-                                    row()
-                                        .child(named(
-                                            e,
-                                            "finish_minutes",
-                                            "Постобработка, мин / шт.",
-                                        ))
-                                        .child(named(e, "finish_rate", "Постобработка, ₽ / ч")),
-                                ),
-                        )
-                    })
-                    .item(|item| {
-                        self.form_section(
-                            item,
-                            3,
-                            "Условия заказа",
-                            col().w_full().gap(px(7.)).child(
-                                row()
-                                    .child(self.combo("markup", "Наценка, %", 3, "%"))
-                                    .child(self.combo("tax", "Налог, %", 4, "%"))
-                                    .child(named(e, "min", "Мин. цена, ₽")),
-                            ),
+                                .child(named(e, "finish_minutes", "Постобработка, мин / шт.")),
                         )
                     }),
             )

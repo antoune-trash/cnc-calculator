@@ -199,10 +199,18 @@ fn catalog_and_order_roundtrip() {
     storage::save_catalog(&path, 7, tables[7].clone()).unwrap();
     tables[5][0].value = "1,2".into();
     storage::save_catalog(&path, 5, tables[5].clone()).unwrap();
-    std::fs::write(path.join("orders-v3/broken.toml"), "bad[").unwrap();
+    std::fs::write(path.join("orders/broken.toml"), "bad[").unwrap();
+    let mut incomplete = storage::load(&path).1.pop().unwrap();
+    incomplete.order.fields.remove("tool_change");
+    std::fs::write(
+        path.join("orders/incomplete.toml"),
+        toml::to_string(&incomplete).unwrap(),
+    )
+    .unwrap();
     let (loaded, history, errors) = storage::load(&path);
     assert_eq!(history.len(), 1);
-    assert_eq!(errors.len(), 1);
+    assert_eq!(errors.len(), 2);
+    assert!(errors.iter().any(|e| e.contains("incomplete.toml")));
     assert_eq!(history[0].order, o);
     assert_eq!(loaded, tables);
     for material in &tables[0] {
@@ -433,4 +441,35 @@ fn empty_rate_table_names_persist() {
     storage::save_rate_table_names(&path, &[]).unwrap();
     assert!(storage::load_rate_table_names(&path).unwrap().is_empty());
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn setup_is_charged_once_for_batch() {
+    let mut order = example();
+    order.fields.insert("qty".into(), "10".into());
+    let base = order.calculate().unwrap().prep;
+    order.fields.insert("setup_minutes".into(), "30".into());
+    order.fields.insert("setup_rate".into(), "600".into());
+    assert_eq!(order.calculate().unwrap().prep - base, D::from(300));
+}
+
+#[test]
+fn order_requires_explicit_flags() {
+    let text = toml::to_string(&example()).unwrap();
+    for flag in ["use_global = true", "partial_cut = false"] {
+        assert!(toml::from_str::<Order>(&text.replace(flag, "")).is_err());
+    }
+}
+
+#[test]
+fn calculator_defaults_roundtrip() {
+    let path = std::path::PathBuf::from("target").join(format!("defaults-{}", std::process::id()));
+    let mut fields = calculator_defaults();
+    fields.insert("rate".into(), "850,50".into());
+    storage::save_defaults(&path, &fields).unwrap();
+    assert_eq!(storage::load_defaults(&path).unwrap(), fields);
+    std::fs::write(path.join("calculator.toml"), "rate = '850'").unwrap();
+    assert!(storage::load_defaults(&path).is_err());
+    std::fs::remove_file(path.join("calculator.toml")).unwrap();
+    std::fs::remove_dir(path).unwrap();
 }
