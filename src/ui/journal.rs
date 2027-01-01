@@ -94,7 +94,7 @@ impl Calc {
                                     .top(px(1.)),
                             )
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                s.open(s.history[i].order.clone(), w, cx)
+                                s.open(s.history[i].snapshot(), w, cx)
                             })),
                     )
                     .child(

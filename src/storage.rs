@@ -126,6 +126,15 @@ pub struct Saved {
     pub path: PathBuf,
 }
 
+impl Saved {
+    pub fn snapshot(&self) -> Order {
+        let mut order = self.order.clone();
+        // Global values are materialized in fields at save time.
+        order.use_global = false;
+        order
+    }
+}
+
 pub fn directory() -> PathBuf {
     std::env::var_os("CNC_CALC_HOME")
         .map(PathBuf::from)
@@ -145,7 +154,7 @@ pub fn load_defaults(root: &Path) -> Result<Fields, String> {
 }
 
 fn check_defaults(fields: &Fields) -> Result<(), String> {
-    if fields.len() != PARAMS.len() + usize::from(fields.contains_key("machine_name")) {
+    if fields.len() != PARAMS.len() + usize::from(fields.contains_key("machine_name")) + usize::from(fields.contains_key("machine_source")) {
         return Err("Неверный набор полей calculator.toml".into());
     }
     for (key, title, _) in PARAMS {
@@ -256,7 +265,7 @@ fn check_order(order: &Order) -> Result<(), String> {
     if !order
         .fields
         .keys()
-        .filter(|k| k.as_str() != "machine_name")
+        .filter(|k| !matches!(k.as_str(), "machine_name" | "machine_source"))
         .eq(blank.fields.keys())
     {
         return Err("Неверный набор полей заказа".into());

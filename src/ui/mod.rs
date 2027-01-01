@@ -13,6 +13,7 @@ use rust_decimal::Decimal as D;
 use std::collections::BTreeMap;
 use std::time::Duration;
 mod components;
+mod hourly;
 mod extensions;
 use extensions::*;
 mod journal;
@@ -53,6 +54,8 @@ pub(crate) struct Calc {
     page: Page,
     appearance: theme::Appearance,
     machine_row: Option<usize>,
+    cost_page: bool,
+    cost_folded: u8,
     hidden: Vec<String>,
     codes: Codes,
     viewer: viewer::Viewer,
@@ -72,8 +75,7 @@ pub(crate) struct Calc {
     whole_sheet: bool,
     partial_cut: bool,
     by_length: bool,
-    tiers: [Rows; 2],
-    cut_prices: Rows,
+    saved_rates: Option<([Rows; 2], Rows)>,
     rate_table_names: Vec<String>,
     rate_table_input: Entity<InputState>,
     rate_dialog: Option<(String, bool)>,
@@ -161,7 +163,8 @@ impl Calc {
             errors.push(format!("Настройки расчёта · {e}"));
             calculator_defaults()
         });
-        let defaults = with_machine(defaults, &tables[MACHINES]);
+        let mut defaults = with_machine(defaults, &tables[MACHINES]);
+        hourly::resolve_machine(&mut defaults, &tables[MACHINES]);
         let (rate_table_names, rate_names_error) =
             match storage::load_rate_table_names(&storage::directory()) {
                 Ok(names) => (names, String::new()),
@@ -200,6 +203,8 @@ impl Calc {
         Self {
             hidden,
             machine_row: None,
+            cost_page: false,
+            cost_folded: 0,
             viewer: Default::default(),
             motion: Default::default(),
             codes: Codes::new(w, cx),
@@ -219,8 +224,7 @@ impl Calc {
             use_global: true,
             preferences: false,
             fields: editors(with_machine(o.fields, &tables[MACHINES]), w, cx),
-            tiers: o.tiers,
-            cut_prices: o.cut_prices,
+            saved_rates: None,
             rate_table_names,
             rate_table_input,
             rate_dialog: None,
@@ -258,12 +262,16 @@ impl Calc {
         if self.use_global {
             fields.extend(self.defaults.clone());
         }
+        let (tiers, cut_prices) = self
+            .saved_rates
+            .clone()
+            .unwrap_or_else(|| Order::catalog_rates(&self.tables));
         Order {
             use_global: self.use_global,
             fields,
             tools: self.tools.iter().map(|e| values(e, cx)).collect(),
-            tiers: self.tiers.clone(),
-            cut_prices: self.cut_prices.clone(),
+            tiers,
+            cut_prices,
             customer_material: self.customer_material,
             whole_sheet: self.whole_sheet,
             partial_cut: self.partial_cut,
@@ -280,8 +288,7 @@ impl Calc {
         self.use_global = order.use_global;
         self.fields = editors(with_machine(order.fields, &self.tables[MACHINES]), w, cx);
         self.tools = order.tools.into_iter().map(|t| editors(t, w, cx)).collect();
-        self.tiers = order.tiers;
-        self.cut_prices = order.cut_prices;
+        self.saved_rates = (!order.use_global).then_some((order.tiers, order.cut_prices));
         self.page = Page::Order;
         self.details = false;
         self.notice.clear();

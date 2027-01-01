@@ -6,6 +6,7 @@ impl Calc {
             .map(|r| Preset {
                 machine: MACHINE_FIELDS
                     .iter()
+                    .chain(COST_FIELDS)
                     .filter_map(|&(key, _)| {
                         let value = r.get(key)?.read(cx).value().trim().to_owned();
                         (!value.is_empty()).then(|| (key.to_owned(), value))
@@ -38,11 +39,6 @@ impl Calc {
         }
         match storage::save_catalog(&storage::directory(), i, rows.clone()) {
             Ok(()) => {
-                if i == 7 {
-                    self.cut_prices = rows.clone()
-                } else if i >= 5 {
-                    self.tiers[i - 5] = rows.clone()
-                }
                 self.tables[i] = rows;
             }
             Err(e) => self.errors[i] = format!("Изменения не сохранены · {e}"),
@@ -107,7 +103,12 @@ impl Calc {
         } else if i == MACHINES
             && let Some(r) = self.machine_row.and_then(|j| self.edit[i].get(j))
         {
-            self.machine_card(r, cx).into_any_element()
+            if self.cost_page {
+                self.hourly_page(r, width - if compact { px(0.) } else { px(202.) }, cx)
+                    .into_any_element()
+            } else {
+                self.machine_card(r, cx).into_any_element()
+            }
         } else if i == 7 {
             let content_width = width - if compact { px(0.) } else { px(202.) };
             let available = content_width.min(max_width) - px(40.);
@@ -263,7 +264,32 @@ impl Calc {
                     .hover(|d| d.bg(palette(0x252930)))
                     .child(label((j + 1).to_string()).text_center().w(px(38.)))
                     .child(cell("name").flex_1())
-                    .child(cell("value").w(rate_width))
+                    .child(
+                        if i == MACHINES
+                            && let Some(rate) = hourly::active_rate(r, cx)
+                        {
+                            row()
+                                .w(rate_width)
+                                .border_l_1()
+                                .border_color(palette(LINE))
+                                .px_2()
+                                .child(format!("{rate}"))
+                                .child(
+                                    Button::new(("auto-rate", j))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("⟳")
+                                        .tooltip("Ставка рассчитывается по себестоимости")
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.machine_row = Some(j);
+                                            s.cost_page = true;
+                                            cx.notify()
+                                        })),
+                                )
+                        } else {
+                            cell("value").w(rate_width)
+                        },
+                    )
                     .child(
                         div()
                             .w(if machines { px(84.) } else { px(34.) })
@@ -285,6 +311,7 @@ impl Calc {
                                             .tooltip("Настройки станка")
                                             .on_click(cx.listener(move |s, _, _, cx| {
                                                 s.machine_row = Some(j);
+                                                s.cost_page = false;
                                                 cx.notify()
                                             })),
                                     )
@@ -358,11 +385,8 @@ impl Calc {
             );
         let mut panel = col()
             .gap_3()
-            .child(
-                row()
-                    .child(named(r, "name", "Название станка"))
-                    .child(named(r, "value", "Ставка, ₽/ч")),
-            )
+            .child(named(r, "name", "Название станка").flex_none())
+            .child(self.hourly_controls(r, cx))
             .child(heading("Шпиндель"))
             .child(named(r, "power_kw", "Мощность шпинделя, кВт"));
         let field_at = |i: usize| {

@@ -59,7 +59,13 @@ impl Calc {
                                     if name.is_empty() {
                                         "Станок не выбран".to_owned()
                                     } else {
-                                        name
+                                        let mode = if e["machine_source"].read(cx).value() == "cost"
+                                        {
+                                            "по себестоимости"
+                                        } else {
+                                            "вручную"
+                                        };
+                                        format!("{name} · {mode}")
                                     },
                                 ))
                             },
@@ -391,6 +397,9 @@ impl Calc {
                                             input.set_value(v.clone(), w, cx)
                                         });
                                     }
+                                }
+                                if *checked {
+                                    s.saved_rates = None;
                                 }
                                 s.use_global = *checked;
                                 cx.notify();

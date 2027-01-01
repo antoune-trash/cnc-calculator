@@ -30,6 +30,11 @@ pub(super) fn palette(color: u32) -> Rgba {
         0xf1bd7b | 0xf4bd74 | 0xff922b => 0x99520b,
         0xb59af6 => 0x7650b6,
         0xf08992 => 0xb9364b,
+        0x24baff => 0x0079bf,
+        0x43df70 => 0x138536,
+        0xffd028 => 0xb27b00,
+        0xb06aff => 0x8739d1,
+        0xff584e => 0xd32f25,
         _ => color,
     })
 }

@@ -224,7 +224,7 @@ impl Render for Calc {
                                     match storage::save_catalog(&storage::directory(), 7, rows.clone()) {
                                         Ok(()) => {
                                             s.edit[7].retain(|r| r["name"].read(cx).value().trim().to_lowercase() != key);
-                                            s.tables[7] = rows.clone(); s.cut_prices = rows;
+                                            s.tables[7] = rows;
                                             match storage::save_rate_table_names(&storage::directory(), &names) {
                                                 Ok(()) => { s.rate_table_names = names; s.show_notice("Таблица удалена", cx); }
                                                 Err(e) => s.show_notice(format!("Ставки удалены, но не удалось удалить название таблицы · {e}"), cx),

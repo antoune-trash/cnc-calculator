@@ -2,7 +2,13 @@ use rust_decimal::Decimal as D;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 pub type Fields = BTreeMap<String, String>;
+mod hourly;
+pub use hourly::*;
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
@@ -70,6 +76,10 @@ pub const MACHINE_FIELDS: &[(&str, &str)] = &[
 
 fn validate_machine(fields: &Fields) -> Result<(), String> {
     for (key, value) in fields {
+        if let Some(&(_, title)) = COST_FIELDS.iter().find(|f| f.0 == key) {
+            check_cost_field(key, value, title)?;
+            continue;
+        }
         let title = MACHINE_FIELDS
             .iter()
             .find(|f| f.0 == key)
@@ -101,7 +111,14 @@ pub fn validate(group: usize, rows: &Rows) -> Result<(), String> {
         } else if !row.machine.is_empty() {
             return Err("Параметры станка вне справочника станков".into());
         }
-        let v = number(&row.value, GROUPS[group].2)?;
+        let v =
+            if group == MACHINES && row.value.is_empty() && row.machine.contains_key("rate_mode") {
+                hour_cost(&row.machine)
+                    .map_err(|e| format!("{} · {e}", row.name))?
+                    .total
+            } else {
+                number(&row.value, GROUPS[group].2)?
+            };
         let name = if group == 7 {
             let material = row.name.trim().to_lowercase();
             let limit = number(&row.depth, "Глубина до, мм")?;
@@ -150,6 +167,9 @@ pub struct Order {
 }
 
 impl Order {
+    pub fn catalog_rates(tables: &[Rows]) -> ([Rows; 2], Rows) {
+        ([tables[5].clone(), tables[6].clone()], tables[7].clone())
+    }
     pub fn tool_changes(&self) -> usize {
         if self.by_length {
             0
