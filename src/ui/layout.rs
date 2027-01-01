@@ -1,7 +1,27 @@
 use super::*;
 impl Render for Calc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for stamp in [&mut self.motion.saved, &mut self.motion.copied] {
+            if let Some(time) = stamp {
+                if time.elapsed().as_secs_f32() > 1.3 {
+                    *stamp = None
+                } else {
+                    window.request_animation_frame()
+                }
+            }
+        }
+        if let Some((_, time)) = self.motion.extension {
+            if time.elapsed().as_secs_f32() > 0.36 {
+                self.motion.extension = None
+            } else {
+                window.request_animation_frame()
+            }
+        }
+        if cx.has_active_drag() {
+            window.request_animation_frame();
+        }
         let width = window.viewport_size().width;
+        let overlay = self.appearance.transition(window);
         let compact = width < px(850.);
         let header = self.header(width, compact, cx);
         let content = match self.page {
@@ -52,22 +72,26 @@ impl Render for Calc {
                         .child(self.summary(compact, cx)),
                 )
                 .into_any_element(),
+            Page::Extension(index) => (EXTENSIONS[index].render)(self, width, cx),
             Page::Settings => self.settings(compact, width, cx).into_any_element(),
             Page::History => self.journal(width, cx).into_any_element(),
         };
         col()
             .size_full()
             .gap_0()
-            .bg(rgb(BG))
-            .text_color(rgb(0xd8d8d3))
+            .bg(palette(BG))
+            .text_color(palette(0xd8d8d3))
             .font_family("Segoe UI")
             .text_size(px(13.))
+            .id("app-drop").on_drag_move(cx.listener(|_,_:&DragMoveEvent<ExternalPaths>,_,cx|cx.notify())).on_drop(cx.listener(|s,files:&ExternalPaths,_,cx|{
+                if let Some(path)=files.paths().first(){s.load_model(path.clone(),cx)}
+            }))
             .child(header)
             .when(!self.warning.is_empty(), |el| {
                 el.child(
                     div()
                         .px_4()
-                        .text_color(rgb(0xf1bd7b))
+                        .text_color(palette(0xf1bd7b))
                         .child(self.warning.clone()),
                 )
             })
@@ -95,9 +119,9 @@ impl Render for Calc {
                                 .w(px(380.))
                                 .p_4()
                                 .gap_3()
-                                .bg(rgb(PANEL))
+                                .bg(palette(PANEL))
                                 .border_1()
-                                .border_color(rgb(LINE))
+                                .border_color(palette(LINE))
                                 .rounded_md()
                                 .child(heading("Удалить заказ?"))
                                 .child(label(format!("Вы точно хотите удалить «{}»?", title)))
@@ -144,11 +168,11 @@ impl Render for Calc {
                 d.child(div().id("create-rate-dialog").occlude().absolute().inset_0()
                     .bg(rgba(0x000000aa)).flex().items_center().justify_center()
                     .child(col().w(px(380.)).max_w(relative(0.9)).p_4().gap_3()
-                        .bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).rounded_md()
+                        .bg(palette(PANEL)).border_1().border_color(palette(LINE)).rounded_md()
                         .child(heading("Добавить таблицу ставок"))
                         .child(col().gap_1().child(label("Название материала"))
                             .child(Input::new(&self.rate_table_input)))
-                        .when(!self.create_rate_error.is_empty(), |d| d.child(label(self.create_rate_error.clone()).text_color(rgb(0xf1bd7b))))
+                        .when(!self.create_rate_error.is_empty(), |d| d.child(label(self.create_rate_error.clone()).text_color(palette(0xf1bd7b))))
                         .child(row().justify_end()
                             .child(Button::new("cancel-create-rate").small().h(px(26.)).label("Отмена").on_click(cx.listener(|s, _, _, cx| {
                                 s.create_rate_dialog = false; cx.notify();
@@ -176,7 +200,7 @@ impl Render for Calc {
                 d.child(div().id("rate-table-dialog").occlude().absolute().inset_0()
                     .bg(rgba(0x000000aa)).flex().items_center().justify_center()
                     .child(col().w(px(380.)).max_w(relative(0.9)).p_4().gap_3()
-                        .bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).rounded_md()
+                        .bg(palette(PANEL)).border_1().border_color(palette(LINE)).rounded_md()
                         .child(heading(if active { "Нельзя удалить таблицу" } else { "Удалить таблицу?" }))
                         .child(label(if active {
                             format!("Таблица «{}» связана с существующим материалом. Сначала удалите материал из справочника.", name)
@@ -191,6 +215,7 @@ impl Render for Calc {
                                         s.rate_dialog = Some((target.clone(), true)); cx.notify(); return;
                                     }
                                     let rows: Rows = s.edit[7].iter().map(|r| Preset {
+                                        machine: Default::default(),
                                         name: r["name"].read(cx).value().trim().to_owned(),
                                         depth: r["depth"].read(cx).value().trim().to_owned(),
                                         value: r["value"].read(cx).value().trim().to_owned(),
@@ -199,7 +224,7 @@ impl Render for Calc {
                                     match storage::save_catalog(&storage::directory(), 7, rows.clone()) {
                                         Ok(()) => {
                                             s.edit[7].retain(|r| r["name"].read(cx).value().trim().to_lowercase() != key);
-                                            s.tables[7] = rows.clone(); s.cut_prices = rows;
+                                            s.tables[7] = rows;
                                             match storage::save_rate_table_names(&storage::directory(), &names) {
                                                 Ok(()) => { s.rate_table_names = names; s.show_notice("Таблица удалена", cx); }
                                                 Err(e) => s.show_notice(format!("Ставки удалены, но не удалось удалить название таблицы · {e}"), cx),
@@ -226,9 +251,9 @@ impl Render for Calc {
                                 .py_2()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(LINE))
-                                .bg(rgb(0x303238))
-                                .text_color(rgb(0xd8d8d3))
+                                .border_color(palette(LINE))
+                                .bg(palette(0x303238))
+                                .text_color(palette(0xd8d8d3))
                                 .with_animation(
                                     "notice-toast",
                                     Animation::new(Duration::from_millis(220))
@@ -238,6 +263,7 @@ impl Render for Calc {
                         ),
                 )
             })
+            .children(overlay)
     }
 }
 
@@ -255,12 +281,24 @@ impl Calc {
                         .child("CNC Расчет"),
                 )
             });
-        if compact {
+        let active: Vec<_> = EXTENSIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, ext)| !self.hidden.iter().any(|id| id == ext.id))
+            .map(|(i, ext)| (Page::Extension(i), ext.title))
+            .collect();
+        let extension_width: f32 = active
+            .iter()
+            .map(|(_, title)| 40. + title.chars().count() as f32 * 7.)
+            .sum();
+        if compact || width < px(594. + extension_width) {
             let entity = cx.entity().downgrade();
             let current = match self.page {
                 Page::Order => "Заказ",
                 Page::History => "Журнал",
                 Page::Settings => "Справочники",
+                Page::Extension(_) if width < px(460.) => "Расширения",
+                Page::Extension(i) => EXTENSIONS[i].title,
             };
             nav = nav.child(
                 Button::new("navigation")
@@ -268,12 +306,18 @@ impl Calc {
                     .h(px(26.))
                     .label(current)
                     .icon(gpui_component::Icon::new(IconName::ChevronsUpDown))
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .dropdown_menu(move |mut menu, window, _| {
+                        menu = menu
+                            .scrollable(true)
+                            .max_h((window.viewport_size().height * 0.65).min(px(420.)));
                         for (page, title) in [
                             (Page::Order, "Заказ"),
                             (Page::History, "Журнал"),
                             (Page::Settings, "Справочники"),
-                        ] {
+                        ]
+                        .into_iter()
+                        .chain(active.iter().copied())
+                        {
                             let entity = entity.clone();
                             menu =
                                 menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
@@ -302,7 +346,7 @@ impl Calc {
                         .when(page == Page::History, |b| {
                             b.child(
                                 div()
-                                    .text_color(rgb(BLUE))
+                                    .text_color(palette(BLUE))
                                     .child(self.history.len().to_string()),
                             )
                         })
@@ -315,8 +359,48 @@ impl Calc {
                         })),
                 );
             }
+            for (index, ext) in EXTENSIONS.iter().enumerate() {
+                let page = Page::Extension(index);
+                let title = ext.title;
+                let visible = active.iter().any(|(p, _)| *p == page);
+                let anim = self.motion.extension.filter(|(i, _)| *i == index);
+                if !visible && anim.is_none() {
+                    continue;
+                }
+                let button = Button::new(title)
+                    .small()
+                    .h(px(26.))
+                    .label(title)
+                    .when(ext.id == "viewer", |b| b.child(viewer::tab_icon()))
+                    .when(ext.id != "viewer", |b| {
+                        b.icon(
+                            gpui_component::Icon::new(IconName::FileText).text_color(palette(BLUE)),
+                        )
+                    })
+                    .when(self.page != page, |b| b.ghost().outline())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.page = page;
+                        s.notice.clear();
+                        cx.notify()
+                    }));
+                nav = if let Some((_, start)) = anim {
+                    let t = (start.elapsed().as_secs_f32() / 0.36).min(1.);
+                    let t = t * t * (3. - 2. * t);
+                    let k = if visible { t } else { 1. - t };
+                    nav.child(
+                        div()
+                            .overflow_hidden()
+                            .opacity(k)
+                            .w(px((32. + title.chars().count() as f32 * 6.5) * k))
+                            .child(button),
+                    )
+                } else {
+                    nav.child(button)
+                };
+            }
         }
-        let icon_only = width < px(520.);
+        nav = nav.child(self.extension_menu(cx));
+        let icon_only = width < px(580.);
         let new_order = Button::new("new")
             .small()
             .ghost()
@@ -337,9 +421,10 @@ impl Calc {
                     cx,
                 )
             }));
+        let actions = row().gap_1().child(self.theme_button(cx)).child(new_order);
         #[cfg(target_os = "windows")]
         let header = gpui_component::TitleBar::new()
-            .bg(rgb(0x303236))
+            .bg(palette(0x303236))
             .when(icon_only, |bar| bar.pl(px(7.)))
             .child(
                 nav.pl_0()
@@ -352,16 +437,16 @@ impl Calc {
                     .mr_3()
                     .when(!icon_only, |d| d.pt_0p5())
                     .occlude()
-                    .child(new_order),
+                    .child(actions),
             );
         #[cfg(not(target_os = "windows"))]
         let header = row()
             .h(px(34.))
             .px_2()
-            .bg(rgb(0x303236))
+            .bg(palette(0x303236))
             .justify_between()
             .child(nav)
-            .child(new_order);
+            .child(actions);
         header.into_any_element()
     }
 }

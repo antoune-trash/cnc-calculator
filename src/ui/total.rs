@@ -1,4 +1,12 @@
 use super::*;
+fn feedback(icon: IconName, time: Option<std::time::Instant>) -> gpui_component::Icon {
+    let t = time.map_or(0., |start| start.elapsed().as_secs_f32());
+    let amount = (t.min(1.3 - t) / 0.18).clamp(0., 1.);
+    gpui_component::Icon::new(if amount > 0.5 { IconName::Check } else { icon })
+        .relative()
+        .top(px(1.))
+        .opacity((2. * amount - 1.).abs())
+}
 impl Calc {
     pub(super) fn compact_total(&self, cx: &mut Context<Self>) -> Div {
         let order = self.order(cx);
@@ -6,9 +14,9 @@ impl Calc {
             .flex_none()
             .gap_1()
             .p_3()
-            .bg(rgb(BG))
+            .bg(palette(BG))
             .border_t_1()
-            .border_color(rgb(LINE));
+            .border_color(palette(LINE));
         match order.calculate() {
             Ok(report) => self.total_block(footer.gap_0(), &order, &report, true, cx),
             Err(err) => footer
@@ -37,6 +45,7 @@ impl Calc {
     fn save_current(&mut self, cx: &mut Context<Self>) {
         match storage::save_order(&storage::directory(), self.order(cx)) {
             Ok(entry) => {
+                self.motion.saved = Some(std::time::Instant::now());
                 self.history.retain(|saved| saved.path != entry.path);
                 self.history.insert(0, entry);
                 self.show_notice("Заказ сохранён в журнале", cx)
@@ -94,12 +103,12 @@ impl Calc {
                         div()
                             .text_size(px(26.))
                             .when(!compact, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .text_color(rgb(MINT))
+                            .text_color(palette(MINT))
                             .child(money(q.total)),
                     )
                     .child(
                         div()
-                            .text_color(rgb(BLUE))
+                            .text_color(palette(BLUE))
                             .child(format!("{} / шт.", money(q.unit))),
                     ),
             )
@@ -110,30 +119,31 @@ impl Calc {
                             .small()
                             .h(px(26.))
                             .primary()
-                            .when(!compact, |b| {
-                                b.icon(
-                                    gpui_component::Icon::new(IconName::Folder)
-                                        .relative()
-                                        .top(px(1.)),
-                                )
+                            .when(!compact || self.motion.saved.is_some(), |b| {
+                                b.icon(feedback(IconName::Folder, self.motion.saved))
                             })
-                            .label("Сохранить заказ")
+                            .label(if compact && self.motion.saved.is_some() {
+                                "Сохранено"
+                            } else {
+                                "Сохранить заказ"
+                            })
                             .on_click(cx.listener(|s, _, _, cx| s.save_current(cx))),
                     )
                     .child(
                         Button::new("copy")
                             .small()
                             .h(px(26.))
-                            .when(!compact, |b| {
-                                b.icon(
-                                    gpui_component::Icon::new(IconName::Copy)
-                                        .relative()
-                                        .top(px(1.)),
-                                )
+                            .when(!compact || self.motion.copied.is_some(), |b| {
+                                b.icon(feedback(IconName::Copy, self.motion.copied))
                             })
-                            .label("Для клиента")
+                            .label(if compact && self.motion.copied.is_some() {
+                                "Готово"
+                            } else {
+                                "Для клиента"
+                            })
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(offer.clone()));
+                                s.motion.copied = Some(std::time::Instant::now());
                                 s.show_notice("Расчёт скопирован", cx)
                             })),
                     )

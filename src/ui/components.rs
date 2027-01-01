@@ -1,4 +1,28 @@
 use super::*;
+pub(super) fn draw_path(
+    win: &mut Window,
+    c: Point<Pixels>,
+    scale: f32,
+    points: &[(f32, f32)],
+    color: u32,
+    stroke: f32,
+) {
+    let mut p = if stroke == 0. {
+        PathBuilder::fill()
+    } else {
+        PathBuilder::stroke(px(stroke))
+    };
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let at = point(c.x + px(x * scale), c.y + px(y * scale));
+        if i == 0 { p.move_to(at) } else { p.line_to(at) }
+    }
+    if stroke == 0. {
+        p.close()
+    }
+    if let Ok(p) = p.build() {
+        win.paint_path(p, palette(color))
+    }
+}
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center().gap_2()
 }
@@ -9,7 +33,7 @@ pub(super) fn col() -> Div {
 
 pub(super) fn label(text: impl Into<SharedString>) -> Div {
     div()
-        .text_color(rgb(MUTED))
+        .text_color(palette(MUTED))
         .text_size(px(12.))
         .child(text.into())
 }
@@ -71,9 +95,9 @@ pub(super) fn dimensions_enabled(
     col().gap_0().flex_1().min_w_0().child(label(title)).child(
         row()
             .gap_0()
-            .bg(rgb(0x2a2d34))
+            .bg(palette(0x2a2d34))
             .border_1()
-            .border_color(rgb(if focused { BLUE } else { 0x40434b }))
+            .border_color(palette(if focused { BLUE } else { 0x40434b }))
             .rounded_sm()
             .child(side(x))
             .child("×")
@@ -100,8 +124,26 @@ pub(super) fn values(e: &Editor, cx: &App) -> Fields {
         .collect()
 }
 
-pub(super) fn editors(fields: Fields, w: &mut Window, cx: &mut Context<Calc>) -> Editor {
-    field_editors(fields, None, w, cx)
+pub(super) fn editors(mut fields: Fields, w: &mut Window, cx: &mut Context<Calc>) -> Editor {
+    if fields.contains_key("machine_name") {
+        fields.entry("machine_source".to_owned()).or_default();
+    }
+    let inputs = field_editors(fields, None, w, cx);
+    if let Some(name) = inputs.get("machine_name").cloned() {
+        let source = inputs["machine_source"].clone();
+        cx.subscribe_in(
+            &inputs["rate"],
+            w,
+            move |_, _, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::Change) {
+                    name.update(cx, |v, cx| v.set_value(String::new(), w, cx));
+                    source.update(cx, |v, cx| v.set_value(String::new(), w, cx));
+                }
+            },
+        )
+        .detach();
+    }
+    inputs
 }
 
 fn field_editors(
@@ -122,7 +164,7 @@ fn field_editors(
                     })
                     .default_value(value)
             });
-            cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+            cx.subscribe_in(&input, w, move |this, _, ev: &InputEvent, w, cx| {
                 if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
                     cx.notify();
                 }
@@ -130,7 +172,13 @@ fn field_editors(
                     this.notice_id = this.notice_id.wrapping_add(1);
                     this.notice.clear();
                     if let Some(i) = catalog {
+                        let previous = (i == MACHINES).then(|| this.tables[i].clone());
                         this.autosave(i, cx);
+                        if let Some(old) = previous
+                            && this.errors[i].is_empty()
+                        {
+                            this.refresh_machine(&old, w, cx);
+                        }
                     }
                     cx.notify()
                 }
@@ -147,23 +195,28 @@ pub(super) fn catalog_editor(
     w: &mut Window,
     cx: &mut Context<Calc>,
 ) -> Editor {
-    field_editors(
-        Fields::from([
-            ("name".into(), r.name.clone()),
-            ("value".into(), r.value.clone()),
-            ("depth".into(), r.depth.clone()),
-        ]),
-        Some(group),
-        w,
-        cx,
-    )
+    let mut fields = Fields::from([
+        ("name".into(), r.name.clone()),
+        ("value".into(), r.value.clone()),
+        ("depth".into(), r.depth.clone()),
+    ]);
+    if group == MACHINES {
+        for &(key, _) in MACHINE_FIELDS.iter().chain(COST_FIELDS) {
+            fields.insert(key.into(), r.machine.get(key).cloned().unwrap_or_default());
+        }
+    }
+    field_editors(fields, Some(group), w, cx)
 }
 
 pub(super) fn set(e: &Entity<InputState>, s: String, w: &mut Window, cx: &mut App) {
-    e.update(cx, |v, cx| v.set_value(s, w, cx));
+    e.update(cx, |v, cx| {
+        v.set_value(s, w, cx);
+        cx.emit(InputEvent::Change);
+    });
 }
 pub(super) enum PresetField<'a> {
     Value(&'a Entity<InputState>, &'static str),
+    Machine(&'a Editor),
     Tool(&'a Editor),
     Material(&'a Editor),
     ToolLife(&'a Editor),
@@ -172,6 +225,7 @@ pub(super) enum PresetField<'a> {
 pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> impl IntoElement {
     use PresetField::*;
     let (name, value, unit) = match field {
+        Machine(e) => (Some(&e["machine_name"]), &e["rate"], "₽/ч"),
         Value(input, unit) => (None, input, unit),
         Tool(tool) => (Some(&tool["name"]), &tool["price"], "₽"),
         Material(e) | ToolLife(e) => (Some(&e["material"]), &e["life"], "ч"),
@@ -179,6 +233,10 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
     // Выбор материала и ресурса связан с одной записью справочника.
     let extra = match field {
         Material(e) | ToolLife(e) => Some(e["meter_price"].clone()),
+        _ => None,
+    };
+    let source = match field {
+        Machine(e) => Some(e["machine_source"].clone()),
         _ => None,
     };
     let show_value = !matches!(field, Material(_));
@@ -201,7 +259,12 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
                 let extra = extra.clone();
                 let target = value.clone();
                 let title = name.clone();
-                let r = r.clone();
+                let mut r = r.clone();
+                let selection = source.clone().map(|input| {
+                    let (rate, mode) = r.rate_and_source();
+                    r.value = rate;
+                    (input, mode)
+                });
                 let item = r.clone();
                 menu = menu.item(
                     PopupMenuItem::element(move |_, _| {
@@ -215,7 +278,13 @@ pub(super) fn preset_input(id: String, rows: &Rows, field: PresetField<'_>) -> i
                             })
                     })
                     .on_click(move |_, w, cx| {
-                        set(&target, r.value.clone(), w, cx);
+                        if let Some((source, mode)) = &selection {
+                            source.update(cx, |input, cx| input.set_value(*mode, w, cx));
+                            // Notify once via the name field, after both values have changed.
+                            target.update(cx, |input, cx| input.set_value(r.value.clone(), w, cx));
+                        } else {
+                            set(&target, r.value.clone(), w, cx);
+                        }
                         if let Some(manual) = &extra {
                             set(manual, String::new(), w, cx);
                         }
@@ -240,7 +309,7 @@ pub(super) fn metric(k: &str, v: String) -> Div {
                 .mx(px(6.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_color(rgb(0x343b46))
+                .text_color(palette(0x343b46))
                 .child("· ".repeat(200)),
         )
         .child(div().flex_shrink_0().child(v))

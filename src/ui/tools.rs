@@ -42,13 +42,13 @@ impl Calc {
                 .gap_0()
                 .flex_none()
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(palette(LINE))
                 .rounded_sm()
                 .child(
                     row()
                         .gap_0()
                         .h(px(28.))
-                        .bg(rgb(PANEL))
+                        .bg(palette(PANEL))
                         .child(label("№").w(px(38.)).text_center())
                         .child(label("Инструмент").flex_1().pl_2())
                         .child(label("Мин / партия").w(px(96.)).pl_2())
@@ -60,23 +60,23 @@ impl Calc {
                     div()
                         .min_w_0()
                         .border_l_1()
-                        .border_color(rgb(LINE))
+                        .border_color(palette(LINE))
                         .child(Input::new(&t[key]).appearance(false))
                 };
                 grid = grid.child(
                     row()
                         .gap_0()
                         .border_t_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(if i % 2 == 0 { 0x15181e } else { 0x181b21 }))
-                        .hover(|d| d.bg(rgb(0x252930)))
+                        .border_color(palette(LINE))
+                        .bg(palette(if i % 2 == 0 { 0x15181e } else { 0x181b21 }))
+                        .hover(|d| d.bg(palette(0x252930)))
                         .child(label((i + 1).to_string()).text_center().w(px(38.)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .border_l_1()
-                                .border_color(rgb(LINE))
+                                .border_color(palette(LINE))
                                 .child(preset_input(
                                     format!("tool-{i}"),
                                     &self.tables[1],

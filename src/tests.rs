@@ -1,5 +1,13 @@
 use crate::{D, model::*, storage};
 
+fn test_dir(prefix: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from("target").join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap()
+    ))
+}
+
 #[test]
 fn saving_same_named_order_replaces_file() {
     let path = std::path::PathBuf::from("target").join(format!(
@@ -375,6 +383,7 @@ fn any_material_supports_contour_rates_and_manual_override() {
         name: "новый".into(),
         depth: "18".into(),
         value: "50".into(),
+        ..Default::default()
     };
     order.cut_prices.push(rate.clone());
     assert!(validate(7, &order.cut_prices).is_ok());
@@ -472,4 +481,113 @@ fn calculator_defaults_roundtrip() {
     assert!(storage::load_defaults(&path).is_err());
     std::fs::remove_file(path.join("calculator.toml")).unwrap();
     std::fs::remove_dir(path).unwrap();
+}
+#[test]
+fn hourly_cost_components_and_limits() {
+    let mut f: Fields = [
+        ("days", "22"),
+        ("shift", "8"),
+        ("load", "60"),
+        ("purchase", "300000"),
+        ("extras", "50000"),
+        ("years", "5"),
+        ("service", "30000"),
+        ("consumption", "2,9"),
+        ("tariff", "7"),
+        ("rent", "20000"),
+        ("other", "2000"),
+        ("operator_mode", "share"),
+        ("salary", "80000"),
+        ("involvement", "50"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let c = hour_cost(&f).unwrap();
+    assert_eq!(c.hours, D::new(1056, 1));
+    assert_eq!(c.total, D::new(53482, 2));
+    f.insert("operator_mode".into(), "fixed".into());
+    assert_eq!(hour_cost(&f).unwrap().parts[4], D::from(80000) / c.hours);
+    f.remove("operator_mode");
+    assert!(hour_cost(&f).unwrap().parts[4].is_zero());
+    for (key, value) in [
+        ("load", "101"),
+        ("load", "0"),
+        ("days", "32"),
+        ("shift", "25"),
+        ("tariff", "0"),
+        ("years", "0"),
+        ("rent", "-1"),
+    ] {
+        let mut bad = f.clone();
+        bad.insert(key.into(), value.into());
+        assert!(hour_cost(&bad).is_err(), "{key}={value}");
+    }
+}
+
+#[test]
+fn hourly_mode_and_saved_order_are_independent() {
+    let root = test_dir("hourly");
+    let (mut tables, _, _) = storage::load(&root);
+    let machine = &mut tables[MACHINES][0];
+    machine.value = "901".into();
+    machine.machine.insert("rate_mode".into(), "cost".into());
+    assert_eq!(machine.rate_and_source(), ("901".into(), "manual"));
+    for (key, value) in [
+        ("days", "20"),
+        ("shift", "8"),
+        ("load", "50"),
+        ("rent", "40000"),
+    ] {
+        machine.machine.insert(key.into(), value.into());
+    }
+    storage::save_catalog(&root, MACHINES, tables[MACHINES].clone()).unwrap();
+    let (mut tables, _, errors) = storage::load(&root);
+    assert!(errors.is_empty(), "{errors:?}");
+    let machine = &mut tables[MACHINES][0];
+    let (rate, source) = machine.rate_and_source();
+    assert_eq!((rate.as_str(), source), ("500", "cost"));
+    let mut automatic_only = machine.clone();
+    automatic_only.value.clear();
+    validate(MACHINES, &vec![automatic_only.clone()]).unwrap();
+    automatic_only.machine.remove("load");
+    assert!(validate(MACHINES, &vec![automatic_only]).is_err());
+    let mut order = example();
+    order
+        .fields
+        .insert("machine_name".into(), machine.name.clone());
+    order.fields.insert("rate".into(), rate);
+    order.fields.insert("machine_source".into(), source.into());
+    storage::save_order(&root, order).unwrap();
+    machine.machine.remove("rate_mode");
+    assert_eq!(machine.rate_and_source(), ("901".into(), "manual"));
+    storage::save_catalog(&root, MACHINES, tables[MACHINES].clone()).unwrap();
+    let (_, orders, errors) = storage::load(&root);
+    assert!(errors.is_empty(), "{errors:?}");
+    let saved = orders[0].snapshot();
+    assert!(!saved.use_global);
+    assert_eq!(saved.fields["rate"], "500");
+    assert_eq!(saved.fields["machine_source"], "cost");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn machine_settings_roundtrip() {
+    let path = std::path::PathBuf::from("target").join(format!(
+        "machine-{}-{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap()
+    ));
+    let (mut tables, _, errors) = storage::load(&path);
+    assert!(errors.is_empty(), "{errors:?}");
+    let rows = &mut tables[2];
+    rows[0].machine.insert("power_kw".into(), "2,2".into());
+    rows[0].machine.insert("change_type".into(), "auto".into());
+    storage::save_catalog(&path, 2, rows.clone()).unwrap();
+    assert_eq!(&storage::load(&path).0[2], rows);
+    rows[0].machine.insert("min_rpm".into(), "9000".into());
+    rows[0].machine.insert("max_rpm".into(), "8000".into());
+    assert!(storage::save_catalog(&path, 2, rows.clone()).is_err());
+    assert!(!storage::load(&path).0[2][0].machine.contains_key("min_rpm"));
+    std::fs::remove_dir_all(path).unwrap();
 }

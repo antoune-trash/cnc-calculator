@@ -2,7 +2,13 @@ use rust_decimal::Decimal as D;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 pub type Fields = BTreeMap<String, String>;
+mod hourly;
+pub use hourly::*;
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
@@ -12,6 +18,8 @@ pub struct Preset {
 
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub depth: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine: Fields,
 }
 pub type Rows = Vec<Preset>;
 pub const GROUPS: [(&str, &str, &str); 8] = [
@@ -47,10 +55,70 @@ pub(crate) fn count(s: &str) -> Result<u32, String> {
         .filter(|n| (1..=1_000_000).contains(n))
         .ok_or_else(|| "Тираж — целое число от 1 до 1 000 000".into())
 }
+pub const MACHINES: usize = 2;
+pub const MACHINE_FIELDS: &[(&str, &str)] = &[
+    ("power_kw", "Мощность шпинделя, кВт"),
+    ("min_rpm", "Мин. обороты, об/мин"),
+    ("max_rpm", "Макс. обороты, об/мин"),
+    ("rigidity", "Коэффициент жёсткости"),
+    ("travel_x", "Ход X, мм"),
+    ("travel_y", "Ход Y, мм"),
+    ("travel_z", "Ход Z, мм"),
+    ("feed_x", "Подача X"),
+    ("feed_y", "Подача Y"),
+    ("feed_z", "Подача Z"),
+    ("rapid_x", "Быстрый ход X"),
+    ("rapid_y", "Быстрый ход Y"),
+    ("rapid_z", "Быстрый ход Z"),
+    ("change_sec", "Время смены, с"),
+    ("change_type", "Тип смены"),
+];
+
+fn validate_machine(fields: &Fields) -> Result<(), String> {
+    for (key, value) in fields {
+        if let Some(&(_, title)) = COST_FIELDS.iter().find(|f| f.0 == key) {
+            check_cost_field(key, value, title)?;
+            continue;
+        }
+        let title = MACHINE_FIELDS
+            .iter()
+            .find(|f| f.0 == key)
+            .ok_or_else(|| format!("Неизвестный параметр {key}"))?
+            .1;
+        if key == "change_type" {
+            if !matches!(value.as_str(), "manual" | "auto") {
+                return Err(title.into());
+            }
+        } else if number(value, title)?.is_zero()
+            && !matches!(key.as_str(), "min_rpm" | "change_sec" | "rigidity")
+        {
+            return Err(format!("«{title}» должно быть больше нуля"));
+        }
+    }
+    if let (Some(min), Some(max)) = (fields.get("min_rpm"), fields.get("max_rpm")) {
+        if number(min, "Мин. обороты")? > number(max, "Макс. обороты")? {
+            return Err("Минимальные обороты выше максимальных".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(group: usize, rows: &Rows) -> Result<(), String> {
     let mut names = BTreeSet::new();
     for row in rows {
-        let v = number(&row.value, GROUPS[group].2)?;
+        if group == MACHINES {
+            validate_machine(&row.machine).map_err(|e| format!("{} · {e}", row.name))?;
+        } else if !row.machine.is_empty() {
+            return Err("Параметры станка вне справочника станков".into());
+        }
+        let v =
+            if group == MACHINES && row.value.is_empty() && row.machine.contains_key("rate_mode") {
+                hour_cost(&row.machine)
+                    .map_err(|e| format!("{} · {e}", row.name))?
+                    .total
+            } else {
+                number(&row.value, GROUPS[group].2)?
+            };
         let name = if group == 7 {
             let material = row.name.trim().to_lowercase();
             let limit = number(&row.depth, "Глубина до, мм")?;
@@ -99,6 +167,9 @@ pub struct Order {
 }
 
 impl Order {
+    pub fn catalog_rates(tables: &[Rows]) -> ([Rows; 2], Rows) {
+        ([tables[5].clone(), tables[6].clone()], tables[7].clone())
+    }
     pub fn tool_changes(&self) -> usize {
         if self.by_length {
             0

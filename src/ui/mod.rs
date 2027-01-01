@@ -13,15 +13,21 @@ use rust_decimal::Decimal as D;
 use std::collections::BTreeMap;
 use std::time::Duration;
 mod components;
+mod hourly;
+mod extensions;
+use extensions::*;
 mod journal;
 mod layout;
 mod order;
 mod rates;
 mod settings;
 mod summary;
+pub(crate) mod theme;
 mod tools;
 mod total;
+mod viewer;
 use components::*;
+use theme::palette;
 
 pub(crate) const BG: u32 = 0x0d1016;
 pub(crate) const PANEL: u32 = 0x202228;
@@ -35,9 +41,25 @@ enum Page {
     Order,
     History,
     Settings,
+    Extension(usize),
+}
+#[derive(Default)]
+struct Motion {
+    extension: Option<(usize, std::time::Instant)>,
+    saved: Option<std::time::Instant>,
+    copied: Option<std::time::Instant>,
+    chart: std::rc::Rc<std::cell::RefCell<summary::Chart>>,
 }
 pub(crate) struct Calc {
     page: Page,
+    appearance: theme::Appearance,
+    machine_row: Option<usize>,
+    cost_page: bool,
+    cost_folded: u8,
+    hidden: Vec<String>,
+    codes: Codes,
+    viewer: viewer::Viewer,
+    motion: Motion,
     details: bool,
     open_sections: Vec<usize>,
     wear_open: bool,
@@ -53,8 +75,7 @@ pub(crate) struct Calc {
     whole_sheet: bool,
     partial_cut: bool,
     by_length: bool,
-    tiers: [Rows; 2],
-    cut_prices: Rows,
+    saved_rates: Option<([Rows; 2], Rows)>,
     rate_table_names: Vec<String>,
     rate_table_input: Entity<InputState>,
     rate_dialog: Option<(String, bool)>,
@@ -71,6 +92,44 @@ pub(crate) struct Calc {
     delete_order: Option<std::path::PathBuf>,
     notice_id: u64,
     warning: String,
+}
+
+fn with_machine(mut fields: Fields, machines: &Rows) -> Fields {
+    if !fields.contains_key("machine_name") {
+        let rate = number(&fields["rate"], "Ставка").ok();
+        let mut matches = machines
+            .iter()
+            .filter(|r| rate.is_some() && number(&r.value, "Ставка").ok() == rate);
+        let name = match (matches.next(), matches.next()) {
+            (Some(machine), None) => machine.name.clone(),
+            _ => String::new(),
+        };
+        fields.insert("machine_name".into(), name);
+    }
+    fields
+}
+
+#[core::prelude::v1::test]
+fn legacy_machine_selection() {
+    let mut machines = vec![Preset {
+        name: "Первый".into(),
+        value: "900,00".into(),
+        ..Default::default()
+    }];
+    let fields = calculator_defaults();
+    assert_eq!(
+        with_machine(fields.clone(), &machines)["machine_name"],
+        "Первый"
+    );
+    machines.push(Preset {
+        name: "Второй".into(),
+        value: "900".into(),
+        ..Default::default()
+    });
+    let mut ambiguous = with_machine(fields, &machines);
+    assert!(ambiguous["machine_name"].is_empty());
+    ambiguous.insert("machine_name".into(), "Второй".into());
+    assert_eq!(with_machine(ambiguous, &machines)["machine_name"], "Второй");
 }
 
 impl Calc {
@@ -95,11 +154,17 @@ impl Calc {
 impl Calc {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tables, history, mut errors) = storage::load(&storage::directory());
+        let hidden = storage::hidden_extensions(&storage::directory()).unwrap_or_else(|e| {
+            errors.push(format!("Расширения · {e}"));
+            vec![]
+        });
         let o = Order::blank([tables[5].clone(), tables[6].clone()], tables[7].clone());
         let defaults = storage::load_defaults(&storage::directory()).unwrap_or_else(|e| {
             errors.push(format!("Настройки расчёта · {e}"));
             calculator_defaults()
         });
+        let mut defaults = with_machine(defaults, &tables[MACHINES]);
+        hourly::resolve_machine(&mut defaults, &tables[MACHINES]);
         let (rate_table_names, rate_names_error) =
             match storage::load_rate_table_names(&storage::directory()) {
                 Ok(names) => (names, String::new()),
@@ -114,7 +179,36 @@ impl Calc {
             }
         })
         .detach();
+        let draft = editors(defaults.clone(), w, cx);
+        for input in draft.values() {
+            cx.subscribe_in(input, w, |this, _, event: &InputEvent, w, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let fields = values(&this.draft, cx);
+                this.defaults_error.clear();
+                if fields != this.defaults {
+                    match storage::save_defaults(&storage::directory(), &fields) {
+                        Ok(()) => {
+                            this.saved_inputs = editors(fields.clone(), w, cx);
+                            this.defaults = fields;
+                        }
+                        Err(e) => this.defaults_error = format!("Настройки не сохранены · {e}"),
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+        }
         Self {
+            hidden,
+            machine_row: None,
+            cost_page: false,
+            cost_folded: 0,
+            viewer: Default::default(),
+            motion: Default::default(),
+            codes: Codes::new(w, cx),
+            appearance: Default::default(),
             page: if history.is_empty() {
                 Page::Order
             } else {
@@ -124,14 +218,13 @@ impl Calc {
             open_sections: vec![0, 1],
             wear_open: false,
             saved_inputs: editors(defaults.clone(), w, cx),
-            draft: editors(defaults.clone(), w, cx),
+            draft,
             defaults,
             defaults_error: String::new(),
             use_global: true,
             preferences: false,
-            fields: editors(o.fields, w, cx),
-            tiers: o.tiers,
-            cut_prices: o.cut_prices,
+            fields: editors(with_machine(o.fields, &tables[MACHINES]), w, cx),
+            saved_rates: None,
             rate_table_names,
             rate_table_input,
             rate_dialog: None,
@@ -169,12 +262,16 @@ impl Calc {
         if self.use_global {
             fields.extend(self.defaults.clone());
         }
+        let (tiers, cut_prices) = self
+            .saved_rates
+            .clone()
+            .unwrap_or_else(|| Order::catalog_rates(&self.tables));
         Order {
             use_global: self.use_global,
             fields,
             tools: self.tools.iter().map(|e| values(e, cx)).collect(),
-            tiers: self.tiers.clone(),
-            cut_prices: self.cut_prices.clone(),
+            tiers,
+            cut_prices,
             customer_material: self.customer_material,
             whole_sheet: self.whole_sheet,
             partial_cut: self.partial_cut,
@@ -189,10 +286,9 @@ impl Calc {
         self.by_length = order.by_length;
         self.preferences = false;
         self.use_global = order.use_global;
-        self.fields = editors(order.fields, w, cx);
+        self.fields = editors(with_machine(order.fields, &self.tables[MACHINES]), w, cx);
         self.tools = order.tools.into_iter().map(|t| editors(t, w, cx)).collect();
-        self.tiers = order.tiers;
-        self.cut_prices = order.cut_prices;
+        self.saved_rates = (!order.use_global).then_some((order.tiers, order.cut_prices));
         self.page = Page::Order;
         self.details = false;
         self.notice.clear();

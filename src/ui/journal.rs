@@ -26,7 +26,7 @@ impl Calc {
                         .when(width < px(520.), |d| d.w_full())
                         .max_w_full()
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(palette(LINE))
                         .child(
                             Input::new(&self.history_search)
                                 .small()
@@ -34,7 +34,7 @@ impl Calc {
                                 .prefix(
                                     gpui_component::Icon::new(IconName::Search)
                                         .small()
-                                        .text_color(rgb(MUTED)),
+                                        .text_color(palette(MUTED)),
                                 )
                                 .cleanable(true),
                         ),
@@ -55,7 +55,7 @@ impl Calc {
             matched += 1;
             body = body.child(
                 row()
-                    .bg(rgba((PANEL << 8) | 0x80))
+                    .bg(palette(PANEL).opacity(0.5))
                     .rounded_md()
                     .p_3()
                     .flex_none()
@@ -77,7 +77,7 @@ impl Calc {
                     .child(div().w(px(80.)).child(format!("{} шт.", o.fields["qty"])))
                     .child(
                         div()
-                            .text_color(rgb(MINT))
+                            .text_color(palette(MINT))
                             .w(px(if compact { 85. } else { 135. }))
                             .child(format!("{} ₽", saved.total)),
                     )
@@ -94,7 +94,7 @@ impl Calc {
                                     .top(px(1.)),
                             )
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                s.open(s.history[i].order.clone(), w, cx)
+                                s.open(s.history[i].snapshot(), w, cx)
                             })),
                     )
                     .child(
